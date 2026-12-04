@@ -136,8 +136,16 @@ pub fn fotograma(video: &str) -> Result<PathBuf, String> {
     opcion.push(&dir);
     ruta_mpv().and_then(|exe| Command::new(exe)
         .args(["--no-config", "--no-audio", "--vo=image", "--vo-image-format=jpg", "--start=10%",
-               "--frames=1", "--really-quiet"])
-        .arg(opcion).arg("--").arg(video).status())
+               "--frames=1", "--loop-file=no", "--really-quiet"])
+        .arg(opcion).arg("--").arg(video).spawn())
+        .and_then(|mut hijo| {
+            // Maximo 15 segundos: un video problematico no debe dejar esto colgado.
+            for _ in 0..150 {
+                if hijo.try_wait()?.is_some() { return Ok(()); }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            hijo.kill()
+        })
         .map_err(|e| format!("No pude abrir mpv: {e}"))?;
     // Nombre distinto por video, para que Windows note el cambio.
     let marca = video.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b.into()));

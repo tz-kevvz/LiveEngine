@@ -1,5 +1,5 @@
 //! Interfaz Win32 sin librerias externas: barra lateral, paneles tipo vidrio, galeria y configuracion.
-use crate::{carpeta_datos, config::{url_moewalls, Config}, sistema, wide, Fondo, Hwnd, Rect};
+use crate::{carpeta_datos, registrar, config::{url_moewalls, Config}, sistema, wide, Fondo, Hwnd, Rect};
 use std::{cell::{Cell, RefCell}, collections::HashMap, ffi::c_void, fs, mem, path::{Path, PathBuf},
     ptr::{null, null_mut}};
 
@@ -160,6 +160,10 @@ const TEMAS: [Tema; 4] = [
 const ENTER: usize = 1; // IDOK: lo envia IsDialogMessageW al pulsar Enter
 const CAMPO: usize = 102;
 const WM_BANDEJA: u32 = 0x8001;
+const WM_LISTO: u32 = 0x8002; // la imagen de fondo de Windows ya se puso
+
+/// Resultado del hilo que prepara la imagen: (numero de pedido, video, resultado).
+static LISTO: std::sync::Mutex<Option<(u32, String, Result<(), String>)>> = std::sync::Mutex::new(None);
 const SITIOS: [(&str, &str); 4] = [
     ("MotionBGs", "https://motionbgs.com/"),
     ("Wallpapers.com", "https://wallpapers.com/live-wallpaper/anime-sunset-eeqqpnut5zugqezm/"),
@@ -188,7 +192,7 @@ struct Elemento { ruta: String, titulo: String, miniatura: String }
 struct Estado {
     mios: Vec<Elemento>, cfg: Config, inicio: bool,
     sel: Option<usize>, scroll: i32, estado: String,
-    fondo: Option<Fondo>, reintentos: u32,
+    fondo: Option<Fondo>, reintentos: u32, caidas: u32, pedido: u32,
     imagenes: HashMap<PathBuf, usize>,
 }
 
@@ -566,18 +570,38 @@ unsafe fn pintar(h: Hwnd) {
     EndPaint(h, &p);
 }
 
-/// Pone un video como fondo. Con `silencio` no muestra errores (arranque automatico).
+/// Pone un video como fondo. Con `silencio` es automatico: sin errores ni cambios en Windows.
 unsafe fn aplicar_ruta(h: Hwnd, ruta: String, silencio: bool) -> bool {
-    let Some(cfg) = con(|e| { e.fondo = None; e.cfg.clone() }) else { return false };
-    // Primero el fondo normal de Windows, para no estorbar a la ventana animada.
-    if cfg.fondo_windows && !silencio {
-        let hecho = sistema::fotograma(&ruta).map(|img| sistema::poner_fondo(&img.to_string_lossy()));
-        match hecho {
-            // Explorer rehace el escritorio al cambiar la imagen: se espera antes de poner el video.
-            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(1500)),
-            Err(m) => mensaje(h, &m),
-        }
-    }
+    let Some((cfg, pedido)) = con(|e| {
+        e.fondo = None;
+        e.pedido += 1; // cancela cualquier preparacion anterior
+        if !silencio { e.caidas = 0; e.reintentos = 0; }
+        (e.cfg.clone(), e.pedido)
+    }) else { return false };
+    if !cfg.fondo_windows || silencio { return lanzar(h, ruta, silencio); }
+
+    // La imagen se prepara en otro hilo para que la ventana no se congele.
+    con(|e| e.estado = "Preparando fondo de Windows...".into());
+    repintar(h);
+    registrar("preparando imagen para Windows");
+    let ventana = h as usize;
+    std::thread::spawn(move || {
+        let hecho = sistema::fotograma(&ruta).and_then(|img| {
+            registrar("cambiando fondo de Windows");
+            if sistema::poner_fondo(&img.to_string_lossy()) { Ok(()) }
+            else { Err("Windows no acepto la imagen de fondo.".to_string()) }
+        });
+        // Windows rehace el escritorio al cambiar la imagen: se espera antes del video.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if let Ok(mut listo) = LISTO.lock() { *listo = Some((pedido, ruta, hecho)); }
+        PostMessageW(ventana as Hwnd, WM_LISTO, 0, 0);
+    });
+    true
+}
+
+unsafe fn lanzar(h: Hwnd, ruta: String, silencio: bool) -> bool {
+    let Some(cfg) = con(|e| e.cfg.clone()) else { return false };
+    registrar("abriendo video");
     match Fondo::nuevo(&ruta, cfg.sonido, cfg.rellenar) {
         Ok(f) => {
             con(|e| {
@@ -591,11 +615,23 @@ unsafe fn aplicar_ruta(h: Hwnd, ruta: String, silencio: bool) -> bool {
             true
         }
         Err(m) => {
+            registrar(&format!("fallo: {m}"));
             if !silencio { mensaje(h, &m); }
             repintar(h);
             false
         }
     }
+}
+
+/// La imagen de Windows termino: ahora se pone el video encima.
+unsafe fn imagen_lista(h: Hwnd) {
+    let Some((pedido, ruta, hecho)) = LISTO.lock().ok().and_then(|mut l| l.take()) else { return };
+    if con(|e| e.pedido) != Some(pedido) { return; }
+    if let Err(m) = hecho {
+        registrar(&format!("fallo: {m}"));
+        mensaje(h, &m);
+    }
+    lanzar(h, ruta, false);
 }
 
 unsafe fn aplicar(h: Hwnd, i: usize) {
@@ -739,6 +775,7 @@ unsafe fn ejecutar_accion(h: Hwnd, a: Accion) {
             con(|e| {
                 e.fondo = None;
                 e.reintentos = 0;
+                e.pedido += 1;
                 e.cfg.ultimo.clear();
                 e.estado = "Fondo detenido".into();
                 guardar_config(&e.cfg);
@@ -754,6 +791,14 @@ unsafe fn latido(h: Hwnd) {
     let situacion = sistema::situacion();
     let pendiente = con(|e| {
         let pausar = e.cfg.debe_pausar(situacion);
+        // Si el video se cayo, se vuelve a abrir (hasta 3 veces).
+        if e.fondo.as_mut().is_some_and(|f| !f.vivo()) {
+            registrar("el video se cerro solo");
+            e.fondo = None;
+            e.caidas += 1;
+            if e.caidas <= 3 { e.reintentos = 17; }
+            else { e.estado = "El fondo se cerro varias veces".into(); }
+        }
         if let Some(f) = e.fondo.as_mut() { f.pausar(pausar); }
         if e.reintentos == 0 { return None; }
         e.reintentos -= 1;
@@ -761,7 +806,7 @@ unsafe fn latido(h: Hwnd) {
         (e.reintentos % 4 == 0).then(|| e.cfg.ultimo.clone())
     }).flatten();
     if let Some(ruta) = pendiente {
-        if aplicar_ruta(h, ruta, true) { con(|e| e.reintentos = 0); }
+        aplicar_ruta(h, ruta, true);
     }
 }
 
@@ -849,6 +894,7 @@ unsafe extern "system" fn procedimiento(h: Hwnd, msg: u32, w: usize, l: isize) -
             }
         },
         0x0113 => latido(h),
+        WM_LISTO => imagen_lista(h),
         0x0233 => soltar(h, w as Hwnd), // WM_DROPFILES
         0x0201 => clic(h, l, false),
         0x0203 => clic(h, l, true),
@@ -905,7 +951,7 @@ pub fn ejecutar() {
         BROCHA.set(CreateSolidBrush(TEMAS[cfg.tema].campo_gdi) as usize);
         ESTADO.set(Some(Estado {
             mios: cargar_biblioteca(), cfg, inicio, sel: None, scroll: 0, estado: String::new(),
-            fondo: None, reintentos, imagenes: HashMap::new(),
+            fondo: None, reintentos, caidas: 0, pedido: 0, imagenes: HashMap::new(),
         }));
 
         ESCALA.set(GetDpiForSystem() as i32);

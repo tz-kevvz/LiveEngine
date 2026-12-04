@@ -19,6 +19,7 @@ extern "system" {
     fn FindWindowExW(parent: Hwnd, after: Hwnd, class: *const u16, title: *const u16) -> Hwnd;
     fn SendMessageTimeoutW(h: Hwnd, msg: u32, w: usize, l: isize, flags: u32, ms: u32, res: *mut usize) -> isize;
     fn SetProcessDPIAware() -> i32;
+    fn IsWindow(h: Hwnd) -> i32;
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
@@ -63,6 +64,16 @@ fn carpeta_datos() -> PathBuf {
     dir
 }
 
+/// Anota lo que pasa en registro.txt, para poder diagnosticar fallos.
+fn registrar(texto: &str) {
+    let archivo = carpeta_datos().join("registro.txt");
+    if fs::metadata(&archivo).is_ok_and(|m| m.len() > 100_000) { let _ = fs::remove_file(&archivo); }
+    let hora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(archivo) {
+        let _ = writeln!(f, "{hora} {texto}");
+    }
+}
+
 /// Ruta de mpv: el que va dentro del exe o, si se compilo sin el, el del PATH.
 fn ruta_mpv() -> std::io::Result<PathBuf> {
     #[cfg(feature = "mpv-incluido")]
@@ -78,7 +89,7 @@ fn ruta_mpv() -> std::io::Result<PathBuf> {
 }
 
 /// Un fondo en reproduccion. Al soltarlo se cierra mpv.
-struct Fondo { mpv: Child, pipe: String, pausado: bool }
+struct Fondo { mpv: Child, pipe: String, pausado: bool, ventana: Hwnd }
 
 impl Fondo {
     fn nuevo(video: &str, sonido: bool, rellenar: bool) -> Result<Fondo, String> {
@@ -100,7 +111,12 @@ impl Fondo {
                 .arg(video)
                 .spawn())
             .map_err(|e| format!("No pude abrir mpv: {e}"))?;
-        Ok(Fondo { mpv, pipe, pausado: false })
+        Ok(Fondo { mpv, pipe, pausado: false, ventana })
+    }
+
+    /// false si mpv se cerro o Windows destruyo la ventana del escritorio.
+    fn vivo(&mut self) -> bool {
+        matches!(self.mpv.try_wait(), Ok(None)) && unsafe { IsWindow(self.ventana) != 0 }
     }
 
     /// Pausa o reanuda el video.
@@ -121,6 +137,7 @@ impl Drop for Fondo {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|p| registrar(&format!("ERROR {p}"))));
     unsafe { SetProcessDPIAware(); }
     gui::ejecutar();
 }
