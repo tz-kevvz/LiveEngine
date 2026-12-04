@@ -2,13 +2,15 @@
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case)]
 mod gui;
+mod json;
+mod tienda;
 
 use std::{env, ffi::c_void, fs::{self, OpenOptions}, io::Write, path::PathBuf, process::{Child, Command}, ptr::null, thread, time::Duration};
 
 type Hwnd = *mut c_void;
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
 
 #[link(name = "user32")]
