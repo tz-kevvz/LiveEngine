@@ -46,6 +46,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Copy-Item target\release\LiveEngine.exe salida\
           choco upgrade innosetup --version=6.7.1 --allow-downgrade -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar Inno Setup" }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$($env:VERSION.TrimStart('v'))" instalador\LiveEngine.iss
@@ -54,7 +55,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Copy-Item target\release\LiveEngine.exe, LICENSE salida\
+          Copy-Item LICENSE salida\
           'LiveEngine-Setup.exe', 'LiveEngine.exe' | ForEach-Object {
             "$((Get-FileHash "salida\$_" -Algorithm SHA256).Hash)  $_"
           } | Set-Content salida\SHA256.txt
