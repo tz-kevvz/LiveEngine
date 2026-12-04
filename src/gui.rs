@@ -918,7 +918,19 @@ unsafe extern "system" fn procedimiento(h: Hwnd, msg: u32, w: usize, l: isize) -
     0
 }
 
+/// Quita el inicio automatico y restaura el fondo anterior. Lo usa el desinstalador.
+fn deshacer_cambios() {
+    let _ = sistema::iniciar_con_windows(false);
+    let mut cfg = Config::leer(&fs::read_to_string(archivo_config()).unwrap_or_default());
+    if cfg.fondo_windows {
+        if !cfg.anterior.is_empty() { sistema::poner_fondo(&cfg.anterior); }
+        cfg.fondo_windows = false;
+        guardar_config(&cfg);
+    }
+}
+
 pub fn ejecutar() {
+    if std::env::args().any(|a| a == "--desinstalar") { return deshacer_cambios(); }
     // "--fondo" es como arranca con Windows: sin ventana, solo el fondo.
     let oculto = std::env::args().any(|a| a == "--fondo");
     unsafe {
