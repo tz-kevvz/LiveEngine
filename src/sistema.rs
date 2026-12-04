@@ -136,7 +136,8 @@ pub fn fotograma(video: &str) -> Result<PathBuf, String> {
     opcion.push(&dir);
     ruta_mpv().and_then(|exe| Command::new(exe)
         .args(["--no-config", "--no-audio", "--vo=image", "--vo-image-format=jpg", "--start=10%",
-               "--frames=1", "--loop-file=no", "--really-quiet"])
+               "--frames=1", "--loop-file=no", "--really-quiet",
+               "--media-controls=no"])
         .arg(opcion).arg("--").arg(video).spawn())
         .and_then(|mut hijo| {
             // Maximo 15 segundos: un video problematico no debe dejar esto colgado.

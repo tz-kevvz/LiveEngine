@@ -106,6 +106,9 @@ impl Fondo {
                        "--profile=fast", "--no-osc", "--no-input-default-bindings",
                        "--really-quiet"])
                 .arg(if sonido { "--mute=no" } else { "--no-audio" })
+                // Sin sonido, tampoco se anuncia como reproductor en el panel multimedia.
+                .arg(if sonido { "--media-controls=yes" } else { "--media-controls=no" })
+                .arg("--input-media-keys=no")
                 .arg(if rellenar { "--panscan=1.0" } else { "--panscan=0.0" })
                 .arg("--")
                 .arg(video)
