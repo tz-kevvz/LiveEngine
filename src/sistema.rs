@@ -1,10 +1,48 @@
 //! Integracion con Windows: energia, ventanas activas, inicio automatico y fondo del escritorio.
 use crate::{config::Situacion, ruta_mpv, carpeta_datos, wide, Hwnd, Rect};
-use std::{ffi::c_void, fs, path::PathBuf, process::Command, ptr::null_mut};
+use std::{ffi::c_void, fs, path::PathBuf, process::Command, ptr::null_mut,
+    sync::{atomic::{AtomicU32, Ordering}, Once}};
 
 #[repr(C)]
 #[derive(Default)]
 struct Energia { linea: u8, bateria: u8, porcentaje: u8, ahorro: u8, restante: u32, total: u32 }
+
+// "Ahorro de energia" de Windows 11 24H2: su nivel estandar no aparece en GetSystemPowerStatus.
+#[repr(C)]
+struct Guid(u32, u16, u16, [u8; 8]);
+static GUID_AHORRO: Guid = Guid(0x550E_8400, 0xE29B, 0x41D4, [0xA7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00]);
+static NIVEL_AHORRO: AtomicU32 = AtomicU32::new(0); // 0 = apagado
+
+type Aviso = unsafe extern "system" fn(*const c_void, u32, *const u8) -> u32;
+#[repr(C)]
+struct Suscripcion { aviso: Aviso, contexto: *const c_void }
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn PowerSettingRegisterNotification(guid: *const Guid, flags: u32, destino: *const Suscripcion,
+        registro: *mut *mut c_void) -> u32;
+}
+
+/// Windows llama aqui al registrarse y cada vez que cambia el modo.
+unsafe extern "system" fn al_cambiar_ahorro(_: *const c_void, _: u32, dato: *const u8) -> u32 {
+    if !dato.is_null() {
+        // POWERBROADCAST_SETTING: GUID (16 bytes), longitud (4) y el valor.
+        let largo = dato.add(16).cast::<u32>().read_unaligned();
+        if largo >= 4 { NIVEL_AHORRO.store(dato.add(20).cast::<u32>().read_unaligned(), Ordering::Relaxed); }
+    }
+    0
+}
+
+fn vigilar_ahorro() {
+    static UNA_VEZ: Once = Once::new();
+    UNA_VEZ.call_once(|| unsafe {
+        // Debe seguir viva mientras la app este abierta.
+        let s = Box::leak(Box::new(Suscripcion { aviso: al_cambiar_ahorro, contexto: std::ptr::null() }));
+        let mut registro = null_mut();
+        // 2 = DEVICE_NOTIFY_CALLBACK. En Windows anteriores no avisa y queda el metodo clasico.
+        PowerSettingRegisterNotification(&GUID_AHORRO, 2, s, &mut registro);
+    });
+}
 
 #[link(name = "kernel32")]
 extern "system" { fn GetSystemPowerStatus(e: *mut Energia) -> i32; }
@@ -31,6 +69,7 @@ const HKCU: isize = 0x8000_0001u32 as i32 as isize;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 pub fn situacion() -> Situacion {
+    vigilar_ahorro();
     let mut s = Situacion::default();
     unsafe {
         let mut e = Energia::default();
@@ -38,6 +77,7 @@ pub fn situacion() -> Situacion {
             s.bateria = e.linea == 0;
             s.ahorro = e.ahorro == 1;
         }
+        s.ahorro |= NIVEL_AHORRO.load(Ordering::Relaxed) != 0;
         let h = GetForegroundWindow();
         if h.is_null() || IsIconic(h) != 0 { return s; }
         // Ni el escritorio, ni la barra de tareas, ni la propia LiveEngine cuentan como "una app".

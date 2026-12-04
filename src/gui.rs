@@ -572,7 +572,11 @@ unsafe fn aplicar_ruta(h: Hwnd, ruta: String, silencio: bool) -> bool {
     // Primero el fondo normal de Windows, para no estorbar a la ventana animada.
     if cfg.fondo_windows && !silencio {
         let hecho = sistema::fotograma(&ruta).map(|img| sistema::poner_fondo(&img.to_string_lossy()));
-        if let Err(m) = hecho { mensaje(h, &m); }
+        match hecho {
+            // Explorer rehace el escritorio al cambiar la imagen: se espera antes de poner el video.
+            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(1500)),
+            Err(m) => mensaje(h, &m),
+        }
     }
     match Fondo::nuevo(&ruta, cfg.sonido, cfg.rellenar) {
         Ok(f) => {
