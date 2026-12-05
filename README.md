@@ -20,8 +20,19 @@ Se instala solo para tu usuario, sin permisos de administrador. Tambien hay una
 version portatil (`LiveEngine.exe`). Pensado para Windows 10 y 11 de 64 bits.
 
 ## Aviso sobre la firma
-LiveEngine **no esta firmado digitalmente**. Windows SmartScreen puede mostrar
-una advertencia y Smart App Control puede bloquearlo.
+LiveEngine **no está firmado digitalmente**, así que Windows no puede verificar
+quién lo publica.
+
+- **SmartScreen** puede mostrar una advertencia al abrir el instalador.
+- **Smart App Control** puede bloquear el instalador, la aplicación o el
+  reproductor incluido (mpv). No permite hacer excepciones para un solo programa.
+
+No recomendamos desactivar la protección de Windows solo para usar LiveEngine.
+En caso de que desee desactivarlo para instalar esta app, revise si fue descargado desde este reposotorio, puede reactivarlo despues de la instalacion.
+Descarga la app únicamente desde la sección **Releases** de este repositorio.
+Cada lanzamiento incluye `SHA256.txt` para comprobar que el archivo no cambió
+(en PowerShell: `Get-FileHash .\LiveEngine-Setup.exe`). Esa comprobación no
+sustituye una firma digital.
 
 ## Privacidad
 LiveEngine no pide cuentas ni envia datos. Guarda tu lista, configuracion y un
