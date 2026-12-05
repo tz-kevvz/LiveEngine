@@ -4,6 +4,8 @@
 mod config;
 mod gui;
 mod sistema;
+mod texto;
+mod widgets;
 
 use std::{env, ffi::c_void, fs::{self, OpenOptions}, io::Write, path::PathBuf, process::{Child, Command}, ptr::null, thread, time::Duration};
 

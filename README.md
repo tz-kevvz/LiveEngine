@@ -8,6 +8,7 @@ iconos del escritorio usando [mpv](https://mpv.io).
 - Pausa configurable: app enfocada, pantalla completa, ahorro de energia y bateria.
 - Inicio con Windows y recuperacion del ultimo fondo.
 - Opcion de poner una imagen del video como fondo normal de Windows.
+- Widgets de escritorio: dia, fecha, hora y saludo, que puedes arrastrar.
 - Sonido opcional, cuatro temas y ejecucion en segundo plano.
 - Acceso a MoeWalls y otros sitios desde el navegador.
 

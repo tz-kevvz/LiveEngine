@@ -1,3 +1,8 @@
+### Novedades de la 1.1.0
+- Widgets de escritorio: dia, fecha y hora, y saludo con tu nombre
+- Modo edicion para colocarlos donde quieras
+- Tres tamanos, tres colores y hora de 12 o 24 h
+
 **LiveEngine** convierte tus videos y GIF en fondos animados para Windows. Es ligera, esta escrita en Rust y no pide cuentas.
 
 ### Incluye
