@@ -11,6 +11,7 @@ iconos del escritorio usando [mpv](https://mpv.io).
 - Inicio con Windows y recuperacion del ultimo fondo.
 - Opcion de poner una imagen del video como fondo normal de Windows.
 - Widget de escritorio con 5 diseños: activa dia, fecha, hora y saludo, y arrastralo.
+- Widget de musica aparte: portada, titulo, artista y botones de anterior, pausa y siguiente. Funciona con Spotify, el navegador y cualquier reproductor que se anuncie a Windows, y puede tomar su color de la portada.
 - En español e ingles.
 - Aviso cuando se publica una version nueva.
 - Sonido opcional, cuatro temas y ejecucion en segundo plano.
@@ -47,6 +48,9 @@ biblioteca ni de tu configuracion. Puedes apagarlo en **Configuracion > Avisar d
 versiones nuevas**. La app no descarga ni instala actualizaciones por su cuenta:
 el boton solo abre la pagina de descarga.
 
+El widget de musica lee en tu equipo lo que Windows sabe del reproductor activo (titulo,
+artista y portada) y envia las teclas multimedia. No guarda ni envia nada de eso.
+
 Los botones de busqueda abren sitios externos en tu navegador, con sus propias
 politicas.
 
@@ -81,6 +85,7 @@ your desktop icons using [mpv](https://mpv.io).
 - Start with Windows and restore the last wallpaper.
 - Optionally set a frame of the video as the regular Windows wallpaper.
 - Desktop widget with 5 designs: day, date, time and greeting.
+- Separate music widget: cover art, title, artist and previous / pause / next buttons. Works with Spotify, the browser and any player that reports to Windows, and can take its color from the cover.
 - English and Spanish.
 - Optional sound, four themes and background mode.
 - Notifies you when a new version is published.
@@ -102,7 +107,8 @@ No accounts and no data collection. Your settings stay in
 `%LOCALAPPDATA%\LiveEngine`. To announce new versions the app contacts GitHub on
 startup and every 6 hours (GitHub sees your IP address). Turn it off in
 **Settings > Notify about new versions**. Nothing is downloaded or installed
-automatically.
+automatically. The music widget reads what Windows already knows about the active player
+(title, artist, cover) on your PC and sends media keys; none of it is stored or sent.
 
 ### Wallpapers and license
 No wallpapers are included; third-party videos belong to their authors.

@@ -6,6 +6,7 @@ mod diseno;
 mod gui;
 mod idioma;
 mod letras;
+mod musica;
 mod sistema;
 mod texto;
 mod version;
