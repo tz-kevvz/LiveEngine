@@ -1,5 +1,7 @@
 # LiveEngine
 
+**Español** | [English](#english)
+
 Fondos animados para Windows, escritos en Rust. Reproduce videos detras de los
 iconos del escritorio usando [mpv](https://mpv.io).
 
@@ -8,7 +10,9 @@ iconos del escritorio usando [mpv](https://mpv.io).
 - Pausa configurable: app enfocada, pantalla completa, ahorro de energia y bateria.
 - Inicio con Windows y recuperacion del ultimo fondo.
 - Opcion de poner una imagen del video como fondo normal de Windows.
-- Widgets de escritorio: dia, fecha, hora y saludo, que puedes arrastrar.
+- Widget de escritorio con 5 diseños: activa dia, fecha, hora y saludo, y arrastralo.
+- En español e ingles.
+- Aviso cuando se publica una version nueva.
 - Sonido opcional, cuatro temas y ejecucion en segundo plano.
 - Acceso a MoeWalls y otros sitios desde el navegador.
 
@@ -28,16 +32,23 @@ quién lo publica.
   reproductor incluido (mpv). No permite hacer excepciones para un solo programa.
 
 No recomendamos desactivar la protección de Windows solo para usar LiveEngine.
-En caso de que desee desactivarlo para instalar esta app, revise si fue descargado desde este reposotorio, puede reactivarlo despues de la instalacion.
 Descarga la app únicamente desde la sección **Releases** de este repositorio.
 Cada lanzamiento incluye `SHA256.txt` para comprobar que el archivo no cambió
 (en PowerShell: `Get-FileHash .\LiveEngine-Setup.exe`). Esa comprobación no
 sustituye una firma digital.
 
 ## Privacidad
-LiveEngine no pide cuentas ni envia datos. Guarda tu lista, configuracion y un
-registro de errores en `%LOCALAPPDATA%\LiveEngine`. Los botones de busqueda
-abren sitios externos en tu navegador, con sus propias politicas.
+LiveEngine no pide cuentas ni recopila datos. Guarda tu lista, configuracion y un
+registro de errores en `%LOCALAPPDATA%\LiveEngine`.
+
+Para avisarte de versiones nuevas, consulta a GitHub al abrirse y cada 6 horas.
+Como en cualquier conexion, GitHub recibe tu direccion IP; no se envia nada de tu
+biblioteca ni de tu configuracion. Puedes apagarlo en **Configuracion > Avisar de
+versiones nuevas**. La app no descarga ni instala actualizaciones por su cuenta:
+el boton solo abre la pagina de descarga.
+
+Los botones de busqueda abren sitios externos en tu navegador, con sus propias
+politicas.
 
 ## Desinstalar
 Configuracion de Windows > Aplicaciones instaladas > LiveEngine > Desinstalar.
@@ -56,3 +67,46 @@ incluye FFmpeg y otras bibliotecas. La version exacta y los enlaces a su codigo
 fuente van en el archivo `MPV-INFO.txt` de cada lanzamiento.
 
 LiveEngine no esta afiliado a Wallpaper Engine, Lively Wallpaper ni MoeWalls.
+
+---
+
+## English
+
+Animated wallpapers for Windows, written in Rust. Videos and GIFs play behind
+your desktop icons using [mpv](https://mpv.io).
+
+### Features
+- Wallpaper library with drag and drop.
+- Configurable pause: focused app, fullscreen, energy saver and battery.
+- Start with Windows and restore the last wallpaper.
+- Optionally set a frame of the video as the regular Windows wallpaper.
+- Desktop widget with 5 designs: day, date, time and greeting.
+- English and Spanish.
+- Optional sound, four themes and background mode.
+- Notifies you when a new version is published.
+
+### Install
+Download `LiveEngine-Setup.exe` from **Releases** and run it. It installs for your
+user only. A portable `LiveEngine.exe` is also available. 64-bit Windows 10 and 11.
+
+### About code signing
+LiveEngine is **not digitally signed**, so Windows cannot verify the publisher.
+SmartScreen may show a warning, and Smart App Control may block the installer,
+the app or the bundled player (mpv), with no per-app exception. We do not
+recommend turning off Windows protection just to use LiveEngine. Download it only
+from this repository's **Releases**; `SHA256.txt` lets you check the file did not
+change, but it is not a substitute for a signature.
+
+### Privacy
+No accounts and no data collection. Your settings stay in
+`%LOCALAPPDATA%\LiveEngine`. To announce new versions the app contacts GitHub on
+startup and every 6 hours (GitHub sees your IP address). Turn it off in
+**Settings > Notify about new versions**. Nothing is downloaded or installed
+automatically.
+
+### Wallpapers and license
+No wallpapers are included; third-party videos belong to their authors.
+Licensed under [GPL-3.0](LICENSE). Includes mpv (GPL) built by
+[zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild); see
+`MPV-INFO.txt` in each release. Not affiliated with Wallpaper Engine, Lively
+Wallpaper or MoeWalls.

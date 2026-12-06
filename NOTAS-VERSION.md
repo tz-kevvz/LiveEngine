@@ -1,26 +1,21 @@
 ### Novedades de la 1.1.0
-- Widgets de escritorio: dia, fecha y hora, y saludo con tu nombre
-- Modo edicion para colocarlos donde quieras
-- Tres tamanos, tres colores y hora de 12 o 24 h
+- Widget de escritorio: activa dia, fecha, hora y saludo en un solo widget
+- 5 diseños: Trazos, Clasico, Reloj, Lateral y Tarjeta
+- Modo edicion, tres tamanos, tres colores y hora de 12 o 24 h
+- App e instalador en español e ingles
+- Boton de aviso cuando hay una version nueva (se puede desactivar)
 
-**LiveEngine** convierte tus videos y GIF en fondos animados para Windows. Es ligera, esta escrita en Rust y no pide cuentas.
+**Importante:** la app no esta firmada. SmartScreen puede advertir y Smart App Control puede bloquearla. Windows 10 u 11 de 64 bits. No incluye fondos.
 
-### Incluye
-- Biblioteca con arrastrar y soltar
-- Pausa automatica configurable (app enfocada, pantalla completa, ahorro de energia, bateria)
-- Inicio con Windows y recuperacion del ultimo fondo
-- Opcion de fondo normal de Windows con una imagen del video
-- Sonido opcional, 4 temas y segundo plano junto al reloj
-- Acceso a MoeWalls y otros sitios desde tu navegador
+---
 
-### Como usarla
-1. Descarga y ejecuta `LiveEngine-Setup.exe` (o `LiveEngine.exe` si prefieres la version portatil).
-2. Pulsa **+ Agregar** o arrastra un video y haz doble clic.
+### What's new in 1.1.0
+- Desktop widget: day, date, time and greeting in a single widget
+- 5 designs: Strokes, Classic, Clock, Side and Card
+- Edit mode, three sizes, three colors, 12 or 24 h time
+- App and installer in English and Spanish
+- Button when a new version is available (can be turned off)
 
-### Importante
-- La app **no esta firmada**: SmartScreen puede advertir y Smart App Control puede bloquearla.
-- Windows de 64 bits (10 u 11).
-- No incluye fondos.
-- Sin soporte para fondos de Steam Workshop ni un fondo distinto por monitor.
+**Important:** the app is not signed. SmartScreen may warn you and Smart App Control may block it. 64-bit Windows 10 or 11. No wallpapers included.
 
-Licencia GPL-3.0. Incluye mpv; ver `MPV-INFO.txt`.
+GPL-3.0. Incluye / includes mpv; ver / see `MPV-INFO.txt`.

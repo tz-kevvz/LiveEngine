@@ -1,5 +1,5 @@
 //! Interfaz Win32 sin librerias externas: barra lateral, paneles tipo vidrio, galeria y configuracion.
-use crate::{carpeta_datos, registrar, widgets, config::{url_moewalls, Config}, sistema, wide, Fondo, Hwnd, Rect};
+use crate::{carpeta_datos, diseno, idioma::{self, t}, registrar, version, widgets, config::{url_moewalls, Config}, sistema, wide, Fondo, Hwnd, Rect};
 use std::{cell::{Cell, RefCell}, collections::HashMap, ffi::c_void, fs, mem, path::{Path, PathBuf},
     ptr::{null, null_mut}};
 
@@ -176,17 +176,18 @@ const CATEGORIAS: [(&str, &str); 6] = [("Anime", "anime"), ("Juegos", "game"), (
 const PAGINAS: [(&str, &str); 4] = [
     ("Mis fondos", "Tu biblioteca de fondos animados"),
     ("Explorar", "Busca en MoeWalls, descarga y arrastra el video a LiveEngine"),
-    ("Widgets", "Escribe tu nombre para el saludo y activa lo que quieras ver"),
+    ("Widgets", "Elige los apartados, el diseno y tu nombre para el saludo"),
     ("Configuracion", "Rendimiento, inicio y apariencia"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Opcion { WReloj, WSaludo, WEditar, W24h, Enfocada, Maximizada, Ahorro, Bateria, Inicio, Recordar, FondoWindows, Sonido, Rellenar }
+enum Opcion { WActivo, WDia, WFecha, WHora, WSaludo, WEditar, W24h, Avisar, Enfocada, Maximizada, Ahorro, Bateria, Inicio, Recordar, FondoWindows, Sonido, Rellenar }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Accion {
     Ir(u8), Detener, Aplicar, Agregar, Quitar, Buscar, Categoria(usize), Sitio(usize),
-    Poner(Opcion, bool), Tema(usize), Tamano(usize), Color(usize), GuardarNombre, Recolocar,
+    Poner(Opcion, bool), Tema(usize), Tamano(usize), Color(usize), Diseno(usize), Idioma(usize),
+    GuardarNombre, Recolocar, Actualizar,
 }
 
 struct Elemento { ruta: String, titulo: String, miniatura: String }
@@ -208,6 +209,8 @@ thread_local! {
     static TITULO: Cell<usize> = const { Cell::new(0) };
     static BARRA_CREADA: Cell<u32> = const { Cell::new(0) };
     static BROCHA: Cell<usize> = const { Cell::new(0) };
+    static LATIDOS: Cell<u32> = const { Cell::new(0) };
+    static HABIA: Cell<bool> = const { Cell::new(false) };
 }
 
 fn px(v: i32) -> i32 { v * ESCALA.get() / 96 }
@@ -249,7 +252,7 @@ fn guardar(mios: &[Elemento]) {
 unsafe fn repintar(h: Hwnd) { InvalidateRect(h, null(), 0); }
 
 unsafe fn mensaje(h: Hwnd, texto: &str) {
-    MessageBoxW(h, wide(texto).as_ptr(), wide("LiveEngine").as_ptr(), 0x10);
+    MessageBoxW(h, wide(t(texto)).as_ptr(), wide("LiveEngine").as_ptr(), 0x10);
 }
 
 unsafe fn cliente(h: Hwnd) -> Rect {
@@ -268,13 +271,14 @@ unsafe fn zona(h: Hwnd) -> Rect {
 fn caja_busqueda(c: &Rect) -> Rect { caja(px(212), px(76), c.right - px(212) - px(196), px(40)) }
 
 /// Filas de la pantalla de configuracion: (titulo de seccion) u (opcion, texto, alternativas).
-enum Fila { Seccion(&'static str), Si(Opcion, &'static str, [&'static str; 2]), Temas, Tamanos, Colores, Posiciones }
-const FILAS_WIDGETS: [Fila; 9] = [
-    Fila::Seccion("Widgets"),
-    Fila::Si(Opcion::WReloj, "Dia, fecha y hora", SINO),
-    Fila::Si(Opcion::WSaludo, "Saludo", SINO),
-    Fila::Si(Opcion::WEditar, "Modo edicion (arrastra los widgets)", SINO),
+enum Fila { Seccion(&'static str), Si(Opcion, &'static str, [&'static str; 2]), Apartados, Disenos, Temas, Tamanos, Colores, Idiomas, Posiciones }
+const FILAS_WIDGETS: [Fila; 10] = [
+    Fila::Seccion("Widget"),
+    Fila::Si(Opcion::WActivo, "Mostrar widget", SINO),
+    Fila::Apartados,
+    Fila::Si(Opcion::WEditar, "Modo edicion (arrastra el widget)", SINO),
     Fila::Seccion("Estilo"),
+    Fila::Disenos,
     Fila::Tamanos,
     Fila::Colores,
     Fila::Si(Opcion::W24h, "Formato de hora", ["12 h", "24 h"]),
@@ -282,7 +286,7 @@ const FILAS_WIDGETS: [Fila; 9] = [
 ];
 const PAUSA: [&str; 2] = ["Seguir", "Pausar"];
 const SINO: [&str; 2] = ["No", "Si"];
-const FILAS: [Fila; 13] = [
+const FILAS: [Fila; 15] = [
     Fila::Seccion("Rendimiento"),
     Fila::Si(Opcion::Enfocada, "Cuando otra app esta enfocada", PAUSA),
     Fila::Si(Opcion::Maximizada, "App maximizada o pantalla completa", PAUSA),
@@ -294,8 +298,10 @@ const FILAS: [Fila; 13] = [
     Fila::Si(Opcion::FondoWindows, "Poner tambien como fondo de Windows", SINO),
     Fila::Si(Opcion::Sonido, "Sonido del video", SINO),
     Fila::Si(Opcion::Rellenar, "Tamano del video", ["Ajustar", "Rellenar"]),
+    Fila::Si(Opcion::Avisar, "Avisar de versiones nuevas", SINO),
     Fila::Seccion("Apariencia"),
     Fila::Temas,
+    Fila::Idiomas,
 ];
 
 /// Rectangulo de cada fila de configuracion, ya desplazado.
@@ -318,8 +324,9 @@ fn valor(e: &Estado, o: Opcion) -> bool {
         Opcion::Inicio => e.inicio, Opcion::Recordar => e.cfg.recordar,
         Opcion::FondoWindows => e.cfg.fondo_windows, Opcion::Sonido => e.cfg.sonido,
         Opcion::Rellenar => e.cfg.rellenar,
-        Opcion::WReloj => e.cfg.w_reloj, Opcion::WSaludo => e.cfg.w_saludo,
-        Opcion::WEditar => e.editando, Opcion::W24h => e.cfg.w_24h,
+        Opcion::WActivo => e.cfg.w_activo, Opcion::WDia => e.cfg.w_dia, Opcion::WFecha => e.cfg.w_fecha,
+        Opcion::WHora => e.cfg.w_hora, Opcion::WSaludo => e.cfg.w_saludo,
+        Opcion::WEditar => e.editando, Opcion::W24h => e.cfg.w_24h, Opcion::Avisar => e.cfg.avisar,
     }
 }
 
@@ -335,6 +342,9 @@ unsafe fn botones(h: Hwnd, e: &Estado) -> Vec<Boton> {
         b(Accion::Ir(i), caja(px(24), px(84 + 46 * i32::from(i)), px(160), px(40)), PAGINAS[usize::from(i)].0, p == i)
     }).collect();
     v.push(b(Accion::Detener, caja(px(24), c.bottom - px(62), px(160), px(38)), "Detener fondo", false));
+    if e.cfg.avisar && version::disponible() {
+        v.push(b(Accion::Actualizar, caja(px(24), c.bottom - px(108), px(160), px(38)), "Hay nueva version", true));
+    }
     match p {
         0 => {
             let y = c.bottom - px(54);
@@ -374,6 +384,20 @@ unsafe fn botones(h: Hwnd, e: &Estado) -> Vec<Boton> {
                 },
                 Fila::Colores => for (i, t) in ["Blanco", "Cian", "Rosa"].into_iter().enumerate() {
                     poner(Accion::Color(i), 266 - i as i32 * 84, 78, t, e.cfg.w_color == i);
+                },
+                Fila::Apartados => {
+                    let opciones = [(Opcion::WDia, "Dia"), (Opcion::WFecha, "Fecha"), (Opcion::WHora, "Hora"),
+                        (Opcion::WSaludo, "Saludo")];
+                    for (i, (o, nombre)) in opciones.into_iter().enumerate() {
+                        let activo = valor(e, o);
+                        poner(Accion::Poner(o, !activo), 340 - i as i32 * 84, 78, nombre, activo);
+                    }
+                }
+                Fila::Disenos => for (i, t) in diseno::NOMBRES.into_iter().enumerate() {
+                    poner(Accion::Diseno(i), 424 - i as i32 * 84, 78, t, e.cfg.w_diseno == i);
+                },
+                Fila::Idiomas => for (i, t) in ["Automatico", "Español", "English"].into_iter().enumerate() {
+                    poner(Accion::Idioma(i), 282 - i as i32 * 92, 86, t, e.cfg.idioma == i);
                 },
                 Fila::Posiciones => poner(Accion::Recolocar, 196, 184, "Restablecer", false),
                 Fila::Seccion(_) => {}
@@ -417,7 +441,12 @@ unsafe fn tarjeta_en(h: Hwnd, e: &Estado, p: (i32, i32)) -> Option<usize> {
     Some((dy / paso_y * columnas + dx / paso_x) as usize).filter(|&i| i < e.mios.len())
 }
 
-unsafe fn escribir(hdc: Hwnd, texto: &str, mut r: Rect, color: u32, formato: u32) {
+unsafe fn escribir(hdc: Hwnd, texto: &str, r: Rect, color: u32, formato: u32) {
+    escribir_tal(hdc, t(texto), r, color, formato);
+}
+
+/// Sin traducir: para nombres de archivos.
+unsafe fn escribir_tal(hdc: Hwnd, texto: &str, mut r: Rect, color: u32, formato: u32) {
     SetTextColor(hdc, color);
     // 0x8824: una linea, centrado vertical, puntos suspensivos, sin prefijos.
     DrawTextW(hdc, wide(texto).as_ptr(), -1, &mut r, 0x8824 | formato);
@@ -521,7 +550,7 @@ unsafe fn dibujar(h: Hwnd, hdc: Hwnd, e: &mut Estado) {
             if e.mios[i].ruta == e.cfg.ultimo && e.fondo.is_some() {
                 vidrio(hdc, &caja(x + px(14), y + px(14), px(12), px(12)), px(6), tema.brillo, None);
             }
-            escribir(hdc, &e.mios[i].titulo, caja(x + px(10), y + alto - px(30), w - px(20), px(26)), TEXTO, 0);
+            escribir_tal(hdc, &e.mios[i].titulo, caja(x + px(10), y + alto - px(30), w - px(20), px(26)), TEXTO, 0);
         }
         RestoreDC(hdc, guardado);
         if e.mios.is_empty() { escribir(hdc, "Arrastra un video aqui o pulsa + Agregar", z, TENUE, 1); }
@@ -552,9 +581,11 @@ unsafe fn dibujar(h: Hwnd, hdc: Hwnd, e: &mut Estado) {
                     vidrio(hdc, &r, px(14), VIDRIO, Some(BORDE));
                     escribir(hdc, texto, caja(r.left + px(16), r.top, r.right - r.left - px(220), r.bottom - r.top), TEXTO, 0);
                 }
-                Fila::Temas | Fila::Tamanos | Fila::Colores | Fila::Posiciones => {
+                Fila::Apartados | Fila::Disenos | Fila::Temas | Fila::Tamanos | Fila::Colores | Fila::Idiomas
+                    | Fila::Posiciones => {
                     let nombre = match fila {
-                        Fila::Temas => "Tema", Fila::Tamanos => "Tamano", Fila::Colores => "Color", _ => "Posiciones",
+                        Fila::Apartados => "Apartados", Fila::Disenos => "Diseno", Fila::Temas => "Tema",
+                        Fila::Tamanos => "Tamano", Fila::Colores => "Color", Fila::Idiomas => "Idioma", _ => "Posicion",
                     };
                     vidrio(hdc, &r, px(14), VIDRIO, Some(BORDE));
                     escribir(hdc, nombre, caja(r.left + px(16), r.top, px(120), r.bottom - r.top), TEXTO, 0);
@@ -669,7 +700,8 @@ unsafe fn aplicar(h: Hwnd, i: usize) {
 }
 
 unsafe fn elegir_archivo(dueno: Hwnd) -> Option<String> {
-    let filtro = wide("Videos y GIF\0*.mp4;*.webm;*.mkv;*.mov;*.avi;*.gif\0Todos los archivos\0*.*\0");
+    let filtro = wide(&format!("{}\0*.mp4;*.webm;*.mkv;*.mov;*.avi;*.gif\0{}\0*.*\0",
+        t("Videos y GIF"), t("Todos los archivos")));
     let mut buf = vec![0u16; 4096];
     let mut o: OpenFileName = mem::zeroed();
     o.size = mem::size_of::<OpenFileName>() as u32;
@@ -733,6 +765,10 @@ unsafe fn buscar_en_moewalls(h: Hwnd) {
     abrir(h, &url_moewalls(&String::from_utf16_lossy(&buf[..n])));
 }
 
+fn usar_idioma(elegido: usize) {
+    idioma::usar_ingles(match elegido { 1 => false, 2 => true, _ => sistema::windows_en_ingles() });
+}
+
 /// Aplica a los widgets la configuracion actual.
 fn refrescar_widgets() {
     if let Some((cfg, editando)) = con(|e| (e.cfg.clone(), e.editando)) { widgets::actualizar(&cfg, editando); }
@@ -753,10 +789,14 @@ unsafe fn poner_opcion(h: Hwnd, o: Opcion, v: bool) {
         con(|e| e.inicio = sistema::inicia_con_windows());
         return repintar(h);
     }
-    if matches!(o, Opcion::WReloj | Opcion::WSaludo | Opcion::WEditar | Opcion::W24h) {
+    if matches!(o, Opcion::WActivo | Opcion::WDia | Opcion::WFecha | Opcion::WHora | Opcion::WSaludo
+        | Opcion::WEditar | Opcion::W24h) {
         con(|e| {
             match o {
-                Opcion::WReloj => e.cfg.w_reloj = v,
+                Opcion::WActivo => e.cfg.w_activo = v,
+                Opcion::WDia => e.cfg.w_dia = v,
+                Opcion::WFecha => e.cfg.w_fecha = v,
+                Opcion::WHora => e.cfg.w_hora = v,
                 Opcion::WSaludo => e.cfg.w_saludo = v,
                 Opcion::W24h => e.cfg.w_24h = v,
                 _ => e.editando = v,
@@ -777,16 +817,19 @@ unsafe fn poner_opcion(h: Hwnd, o: Opcion, v: bool) {
             Opcion::Recordar => e.cfg.recordar = v,
             Opcion::Sonido => e.cfg.sonido = v,
             Opcion::Rellenar => e.cfg.rellenar = v,
+            Opcion::Avisar => e.cfg.avisar = v,
             Opcion::FondoWindows => {
                 e.cfg.fondo_windows = v;
                 if v { e.cfg.anterior = antes.clone(); }
             }
-            Opcion::Inicio | Opcion::WReloj | Opcion::WSaludo | Opcion::WEditar | Opcion::W24h => {}
+            Opcion::Inicio | Opcion::WActivo | Opcion::WDia | Opcion::WFecha | Opcion::WHora | Opcion::WSaludo
+                | Opcion::WEditar | Opcion::W24h => {}
         }
         guardar_config(&e.cfg);
         (o == Opcion::FondoWindows && !v).then(|| e.cfg.anterior.clone())
     }).flatten();
     if let Some(anterior) = restaurar.filter(|a| !a.is_empty()) { sistema::poner_fondo(&anterior); }
+    if o == Opcion::Avisar && v { version::comprobar(); }
     // Estas opciones requieren volver a abrir el video.
     let reabrir = matches!(o, Opcion::Sonido | Opcion::Rellenar) || (o == Opcion::FondoWindows && v);
     if reabrir {
@@ -810,18 +853,28 @@ unsafe fn ejecutar_accion(h: Hwnd, a: Accion) {
             DeleteObject(BROCHA.get() as Hwnd);
             BROCHA.set(CreateSolidBrush(TEMAS[i].campo_gdi) as usize);
         }
-        Accion::Tamano(i) | Accion::Color(i) => {
+        Accion::Tamano(i) | Accion::Color(i) | Accion::Diseno(i) => {
             con(|e| {
-                if matches!(a, Accion::Tamano(_)) { e.cfg.w_tamano = i } else { e.cfg.w_color = i }
+                match a {
+                    Accion::Tamano(_) => e.cfg.w_tamano = i,
+                    Accion::Diseno(_) => e.cfg.w_diseno = i,
+                    _ => e.cfg.w_color = i,
+                }
                 guardar_config(&e.cfg);
             });
-            // Al cambiar el tamano se vuelven a crear las ventanas.
-            if matches!(a, Accion::Tamano(_)) { widgets::cerrar(); }
+            // Al cambiar el tamano o el diseno se vuelve a crear la ventana.
+            if !matches!(a, Accion::Color(_)) { widgets::cerrar(); }
             refrescar_widgets();
         }
+        Accion::Idioma(i) => {
+            con(|e| { e.cfg.idioma = i; e.estado.clear(); guardar_config(&e.cfg); });
+            usar_idioma(i);
+            refrescar_widgets();
+        }
+        Accion::Actualizar => abrir(h, version::PAGINA),
         Accion::GuardarNombre => guardar_nombre(),
         Accion::Recolocar => {
-            con(|e| { e.cfg.w_pos = [None; 2]; guardar_config(&e.cfg); });
+            con(|e| { e.cfg.w_pos = None; guardar_config(&e.cfg); });
             widgets::cerrar();
             refrescar_widgets();
         }
@@ -883,14 +936,18 @@ unsafe fn latido(h: Hwnd) {
         aplicar_ruta(h, ruta, true);
     }
     // Guarda donde se soltaron los widgets y actualiza la hora.
-    let movidos = widgets::movidos();
-    if !movidos.is_empty() {
-        con(|e| {
-            for (i, x, y) in movidos { e.cfg.w_pos[i] = Some((x, y)); }
-            guardar_config(&e.cfg);
-        });
+    if let Some(posicion) = widgets::movido() {
+        con(|e| { e.cfg.w_pos = Some(posicion); guardar_config(&e.cfg); });
     }
     refrescar_widgets();
+
+    // Busca versiones nuevas cada 6 horas (el latido es cada 500 ms).
+    let n = LATIDOS.get().wrapping_add(1);
+    LATIDOS.set(n);
+    if n % 43_200 == 0 && con(|e| e.cfg.avisar) == Some(true) { version::comprobar(); }
+    // El boton aparece en cuanto llega la respuesta.
+    let hay = version::disponible();
+    if HABIA.replace(hay) != hay { repintar(h); }
 }
 
 unsafe fn punto(l: isize) -> (i32, i32) { ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32) }
@@ -930,7 +987,7 @@ unsafe fn mostrar_ventana(h: Hwnd) {
 unsafe fn menu_bandeja(h: Hwnd) {
     let menu = CreatePopupMenu();
     for (id, texto) in [(1, "Abrir LiveEngine"), (2, "Detener fondo"), (3, "Salir")] {
-        AppendMenuW(menu, 0, id, wide(texto).as_ptr());
+        AppendMenuW(menu, 0, id, wide(t(texto)).as_ptr());
     }
     let mut p = [0i32; 2];
     GetCursorPos(&mut p);
@@ -1045,6 +1102,8 @@ pub fn ejecutar() {
         GdiplusStartup(&mut token, &entrada, null_mut());
 
         let cfg = Config::leer(&fs::read_to_string(archivo_config()).unwrap_or_default());
+        usar_idioma(cfg.idioma);
+        if cfg.avisar { version::comprobar(); }
         let inicio = sistema::inicia_con_windows();
         if inicio { let _ = sistema::iniciar_con_windows(true); } // por si el exe cambio de carpeta
         let reintentos = if cfg.recordar && !cfg.ultimo.is_empty() { 61 } else { 0 };

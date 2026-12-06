@@ -1,6 +1,6 @@
-//! Widgets de escritorio: ventanas transparentes dibujadas con GDI+.
-use crate::{config::Config, texto::{self, Momento}, wide, Hwnd};
-use std::{cell::RefCell, ffi::c_void, mem, ptr::{null, null_mut}};
+//! Widget de escritorio: una ventana transparente dibujada con GDI+.
+use crate::{config::Config, diseno::{self, Fuente, Pieza}, idioma, texto::{self, Momento}, wide, Hwnd};
+use std::{cell::RefCell, ffi::c_void, ptr::{null, null_mut}};
 
 type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
@@ -73,24 +73,31 @@ extern "system" {
     fn GdipCreateSolidFill(argb: u32, b: *mut Hwnd) -> i32;
     fn GdipDeleteBrush(b: Hwnd) -> i32;
     fn GdipFillRectangleI(g: Hwnd, b: Hwnd, x: i32, y: i32, w: i32, h: i32) -> i32;
+    fn GdipSetSmoothingMode(g: Hwnd, modo: i32) -> i32;
+    fn GdipCreatePen1(argb: u32, ancho: f32, unidad: i32, pluma: *mut Hwnd) -> i32;
+    fn GdipSetPenLineJoin(pluma: Hwnd, union: i32) -> i32;
+    fn GdipDeletePen(pluma: Hwnd) -> i32;
+    fn GdipDrawLines(g: Hwnd, pluma: Hwnd, puntos: *const [f32; 2], n: i32) -> i32;
+    fn GdipCreatePath(relleno: i32, p: *mut Hwnd) -> i32;
+    fn GdipAddPathArcI(p: Hwnd, x: i32, y: i32, w: i32, h: i32, inicio: f32, giro: f32) -> i32;
+    fn GdipClosePathFigure(p: Hwnd) -> i32;
+    fn GdipFillPath(g: Hwnd, b: Hwnd, p: Hwnd) -> i32;
+    fn GdipDeletePath(p: Hwnd) -> i32;
 }
 
-pub const RELOJ: usize = 0;
-pub const SALUDO: usize = 1;
 const COLORES: [u32; 3] = [0xFFFF_FFFF, 0xFF67_E8F9, 0xFFF9_A8D4];
 const TAMANOS: [i32; 3] = [75, 100, 135]; // porcentaje
 
-#[derive(Default)]
-struct Widget { ventana: usize, firma: String }
-
 thread_local! {
-    static WIDGETS: RefCell<[Widget; 2]> = RefCell::new(Default::default());
-    /// Posicion nueva tras arrastrar: (widget, x, y).
-    static MOVIDOS: RefCell<Vec<(usize, i32, i32)>> = const { RefCell::new(Vec::new()) };
+    static VENTANA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Lo ultimo que se dibujo, para no repintar sin necesidad.
+    static FIRMA: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Posicion nueva tras arrastrar.
+    static MOVIDO: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
     static EDITANDO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub fn movidos() -> Vec<(usize, i32, i32)> { MOVIDOS.with_borrow_mut(mem::take) }
+pub fn movido() -> Option<(i32, i32)> { MOVIDO.take() }
 
 unsafe extern "system" fn procedimiento(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
     match msg {
@@ -104,8 +111,7 @@ unsafe extern "system" fn procedimiento(h: Hwnd, msg: u32, w: usize, l: isize) -
         0x0232 => { // termino de arrastrar
             let mut r = crate::Rect::default();
             GetWindowRect(h, &mut r);
-            let i = WIDGETS.with_borrow(|ws| ws.iter().position(|x| x.ventana == h as usize));
-            if let Some(i) = i { MOVIDOS.with_borrow_mut(|m| m.push((i, r.left, r.top))); }
+            MOVIDO.set(Some((r.left, r.top)));
         }
         _ => {}
     }
@@ -126,9 +132,7 @@ unsafe fn crear(x: i32, y: i32, ancho: i32, alto: i32) -> Hwnd {
         x, y, ancho, alto, escritorio, 0, instancia, null())
 }
 
-struct Linea { texto: String, y: i32, alto: i32, tam: i32, negrita: bool }
-
-unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, lineas: &[Linea], color: u32, editando: bool) {
+unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, piezas: &[Pieza], escala: f32, color: u32, editando: bool) {
     let pantalla = GetDC(null_mut());
     let dc = CreateCompatibleDC(pantalla);
     let info = Cabecera { size: 40, width: ancho, height: -alto, planes: 1, bits: 32, compression: 0,
@@ -143,6 +147,7 @@ unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, lineas: &[Linea], color: u32, e
     GdipCreateBitmapFromScan0(ancho, alto, ancho * 4, 0x000E_200B, bits, &mut img);
     GdipGetImageGraphicsContext(img, &mut g);
     GdipSetTextRenderingHint(g, 4);
+    GdipSetSmoothingMode(g, 4);
 
     let relleno = |argb: u32| { let mut b = null_mut(); GdipCreateSolidFill(argb, &mut b); b };
     if editando {
@@ -155,29 +160,72 @@ unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, lineas: &[Linea], color: u32, e
         GdipDeleteBrush(borde);
     }
 
-    // Bahnschrift viene con Windows; si no esta, se usa Segoe UI.
-    let mut familia = null_mut();
-    if GdipCreateFontFamilyFromName(wide("Bahnschrift").as_ptr(), null_mut(), &mut familia) != 0 {
-        GdipCreateFontFamilyFromName(wide("Segoe UI").as_ptr(), null_mut(), &mut familia);
-    }
-    let mut formato = null_mut();
-    GdipCreateStringFormat(0x1000, 0, &mut formato); // una sola linea
-    GdipSetStringFormatAlign(formato, 1); // centrado
-    let (sombra, tinta) = (relleno(0x9000_0000), relleno(color));
-    for l in lineas {
-        let mut fuente = null_mut();
-        GdipCreateFont(familia, l.tam as f32, i32::from(l.negrita), 2, &mut fuente);
-        let t = wide(&l.texto);
-        for (desfase, brocha) in [(2.0, sombra), (0.0, tinta)] {
-            let caja = Caja { x: desfase, y: l.y as f32 + desfase, w: ancho as f32, h: l.alto as f32 };
-            GdipDrawString(g, t.as_ptr(), -1, fuente, &caja, formato, brocha);
+    // Bahnschrift y Segoe UI Light vienen con Windows; si faltan, se usa Segoe UI.
+    let familia = |nombre: &str| {
+        let mut f = null_mut();
+        if GdipCreateFontFamilyFromName(wide(nombre).as_ptr(), null_mut(), &mut f) != 0 {
+            GdipCreateFontFamilyFromName(wide("Segoe UI").as_ptr(), null_mut(), &mut f);
         }
-        GdipDeleteFont(fuente);
+        f
+    };
+    let familias = [familia("Bahnschrift"), familia("Segoe UI Light")];
+    let (mut centro, mut izquierda) = (null_mut(), null_mut());
+    GdipCreateStringFormat(0x1000, 0, &mut centro); // una sola linea
+    GdipSetStringFormatAlign(centro, 1);
+    GdipCreateStringFormat(0x1000, 0, &mut izquierda);
+
+    let (sombra, tinta) = (relleno(0x9000_0000), relleno(color));
+    let en = |v: i32| (v as f32 * escala).round() as i32;
+    for pieza in piezas {
+        match pieza {
+            Pieza::Texto { texto, x, y, w, h: hh, tam, fuente, negrita, centrado } => {
+                let i = match fuente { Fuente::Condensada => 0, Fuente::Fina => 1 };
+                let mut letra = null_mut();
+                GdipCreateFont(familias[i], *tam as f32 * escala, i32::from(*negrita), 2, &mut letra);
+                let t = wide(texto);
+                let formato = if *centrado { centro } else { izquierda };
+                for (desfase, brocha) in [(2.0, sombra), (0.0, tinta)] {
+                    let caja = Caja { x: *x as f32 * escala + desfase, y: *y as f32 * escala + desfase,
+                        w: *w as f32 * escala, h: *hh as f32 * escala };
+                    GdipDrawString(g, t.as_ptr(), -1, letra, &caja, formato, brocha);
+                }
+                GdipDeleteFont(letra);
+            }
+            Pieza::Trazo { puntos, grosor } => {
+                for (desfase, argb) in [(2.0, 0x9000_0000), (0.0, color)] {
+                    let p: Vec<[f32; 2]> = puntos.iter()
+                        .map(|&(x, y)| [x * escala + desfase, y * escala + desfase]).collect();
+                    let mut pluma = null_mut();
+                    GdipCreatePen1(argb, grosor * escala, 2, &mut pluma);
+                    GdipSetPenLineJoin(pluma, 2); // uniones redondeadas
+                    GdipDrawLines(g, pluma, p.as_ptr(), p.len() as i32);
+                    GdipDeletePen(pluma);
+                }
+            }
+            Pieza::Barra { x, y, w, h: hh } => {
+                GdipFillRectangleI(g, tinta, en(*x), en(*y), en(*w), en(*hh));
+            }
+            Pieza::Panel { x, y, w, h: hh, radio } => {
+                let (x, y, w, hh, d) = (en(*x), en(*y), en(*w), en(*hh), en(*radio) * 2);
+                let mut p = null_mut();
+                GdipCreatePath(0, &mut p);
+                GdipAddPathArcI(p, x, y, d, d, 180.0, 90.0);
+                GdipAddPathArcI(p, x + w - d - 1, y, d, d, 270.0, 90.0);
+                GdipAddPathArcI(p, x + w - d - 1, y + hh - d - 1, d, d, 0.0, 90.0);
+                GdipAddPathArcI(p, x, y + hh - d - 1, d, d, 90.0, 90.0);
+                GdipClosePathFigure(p);
+                let fondo = relleno(0x8000_0000);
+                GdipFillPath(g, fondo, p);
+                GdipDeleteBrush(fondo);
+                GdipDeletePath(p);
+            }
+        }
     }
     GdipDeleteBrush(sombra);
     GdipDeleteBrush(tinta);
-    GdipDeleteStringFormat(formato);
-    GdipDeleteFontFamily(familia);
+    GdipDeleteStringFormat(centro);
+    GdipDeleteStringFormat(izquierda);
+    for f in familias { GdipDeleteFontFamily(f); }
     GdipDeleteGraphics(g);
     GdipDisposeImage(img);
 
@@ -190,78 +238,62 @@ unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, lineas: &[Linea], color: u32, e
     ReleaseDC(null_mut(), pantalla);
 }
 
-/// Crea, redibuja o quita los widgets segun la configuracion. Solo redibuja si algo cambio.
+/// Crea, redibuja o quita el widget segun la configuracion. Solo redibuja si algo cambio.
 pub fn actualizar(cfg: &Config, editando: bool) {
     let mut t = Hora::default();
     unsafe { GetLocalTime(&mut t); }
     let m = Momento { anio: t.anio, mes: t.mes, dia_semana: t.dia_semana, dia: t.dia, hora: t.hora, minuto: t.minuto };
     EDITANDO.set(editando);
 
-    for i in [RELOJ, SALUDO] {
-        let activo = if i == RELOJ { cfg.w_reloj } else { cfg.w_saludo };
-        let (mut ventana, firma) = WIDGETS.with_borrow(|w| (w[i].ventana as Hwnd, w[i].firma.clone()));
-        unsafe {
-            if !activo {
-                if !ventana.is_null() {
-                    DestroyWindow(ventana);
-                    WIDGETS.with_borrow_mut(|w| w[i] = Widget::default());
-                }
-                continue;
-            }
-            // Escala segun la pantalla y el tamano elegido.
-            let e = |v: i32| v * GetDpiForSystem() as i32 / 96 * TAMANOS[cfg.w_tamano.min(2)] / 100;
-            let (ancho, alto, lineas) = if i == RELOJ {
-                let (dia, fecha, hora) = texto::reloj(m, cfg.w_24h);
-                (e(720), e(180), vec![
-                    Linea { texto: dia, y: 0, alto: e(96), tam: e(68), negrita: false },
-                    Linea { texto: fecha, y: e(100), alto: e(36), tam: e(24), negrita: true },
-                    Linea { texto: format!("- {hora} -"), y: e(140), alto: e(32), tam: e(20), negrita: false },
-                ])
-            } else {
-                (e(720), e(70), vec![
-                    Linea { texto: texto::saludo(m.hora, &cfg.nombre), y: e(10), alto: e(56), tam: e(36), negrita: false },
-                ])
-            };
+    let ingles = idioma::ingles();
+    let (dia, fecha, hora) = texto::reloj(m, cfg.w_24h, ingles);
+    let partes = diseno::Partes {
+        dia: cfg.w_dia.then_some(dia),
+        fecha: cfg.w_fecha.then_some(fecha),
+        hora: cfg.w_hora.then_some(hora),
+        saludo: cfg.w_saludo.then(|| texto::saludo(m.hora, &cfg.nombre, ingles)),
+    };
+    let Some(dibujo) = diseno::componer(cfg.w_diseno, &partes).filter(|_| cfg.w_activo) else { return cerrar() };
 
-            // Si el Explorador se reinicio, la ventana ya no existe.
-            let nueva = ventana.is_null() || IsWindow(ventana) == 0;
-            if nueva {
-                let guardada = cfg.w_pos[i];
-                let (px, py) = guardada.unwrap_or_else(|| {
-                    let x = (GetSystemMetrics(0) - ancho) / 2;
-                    (x, GetSystemMetrics(1) / 8 + if i == SALUDO { e(200) } else { 0 })
-                });
-                // Que no quede fuera de las pantallas conectadas.
-                let (vx, vy) = (GetSystemMetrics(76), GetSystemMetrics(77));
-                let px = px.min(vx + GetSystemMetrics(78) - 40).max(vx - ancho + 40);
-                let py = py.min(vy + GetSystemMetrics(79) - 40).max(vy);
-                ventana = crear(px, py, ancho, alto);
-                if ventana.is_null() { continue; }
-                WIDGETS.with_borrow_mut(|w| w[i] = Widget { ventana: ventana as usize, firma: String::new() });
-            }
+    unsafe {
+        // Escala segun la pantalla y el tamano elegido.
+        let escala = GetDpiForSystem() as f32 / 96.0 * TAMANOS[cfg.w_tamano.min(2)] as f32 / 100.0;
+        let e = |v: i32| (v as f32 * escala).round() as i32;
+        let (ancho, alto) = (e(dibujo.ancho), e(dibujo.alto));
 
-            let nueva_firma = format!("{}|{editando}|{ancho}|{}",
-                lineas.iter().map(|l| l.texto.as_str()).collect::<Vec<_>>().join("|"), cfg.w_color);
-            if !nueva && nueva_firma == firma { continue; }
-            // Fuera de edicion los clics lo atraviesan (WS_EX_TRANSPARENT).
-            SetWindowLongPtrW(ventana, -20, if editando { 0x0808_0080 } else { 0x0808_00A0 });
-            pintar(ventana, ancho, alto, &lineas, COLORES[cfg.w_color.min(2)], editando);
-            ShowWindow(ventana, 8); // mostrar sin activar
-            // Encima de todo mientras se edita; al fondo el resto del tiempo (sin mover ni redimensionar).
-            if editando { SetWindowPos(ventana, -1, 0, 0, 0, 0, 0x0013); }
-            else {
-                SetWindowPos(ventana, -2, 0, 0, 0, 0, 0x0013);
-                SetWindowPos(ventana, 1, 0, 0, 0, 0, 0x0013);
-            }
-            WIDGETS.with_borrow_mut(|w| w[i].firma = nueva_firma);
+        // Si el Explorador se reinicio, la ventana ya no existe.
+        let mut ventana = VENTANA.get() as Hwnd;
+        let nueva = ventana.is_null() || IsWindow(ventana) == 0;
+        if nueva {
+            let (px, py) = cfg.w_pos.unwrap_or_else(|| ((GetSystemMetrics(0) - ancho) / 2, GetSystemMetrics(1) / 8));
+            // Que no quede fuera de las pantallas conectadas.
+            let (vx, vy) = (GetSystemMetrics(76), GetSystemMetrics(77));
+            let px = px.min(vx + GetSystemMetrics(78) - 40).max(vx - ancho + 40);
+            let py = py.min(vy + GetSystemMetrics(79) - 40).max(vy);
+            ventana = crear(px, py, ancho, alto);
+            if ventana.is_null() { return; }
+            VENTANA.set(ventana as usize);
         }
+
+        let firma = format!("{}|{:?}|{:?}|{:?}|{:?}|{editando}|{ancho}|{alto}|{}", cfg.w_diseno,
+            partes.dia, partes.fecha, partes.hora, partes.saludo, cfg.w_color);
+        if !nueva && FIRMA.with_borrow(|f| *f == firma) { return; }
+        // Fuera de edicion los clics lo atraviesan (WS_EX_TRANSPARENT).
+        SetWindowLongPtrW(ventana, -20, if editando { 0x0808_0080 } else { 0x0808_00A0 });
+        pintar(ventana, ancho, alto, &dibujo.piezas, escala, COLORES[cfg.w_color.min(2)], editando);
+        ShowWindow(ventana, 8); // mostrar sin activar
+        // Encima de todo mientras se edita; al fondo el resto del tiempo (sin mover ni redimensionar).
+        if editando { SetWindowPos(ventana, -1, 0, 0, 0, 0, 0x0013); }
+        else {
+            SetWindowPos(ventana, -2, 0, 0, 0, 0, 0x0013);
+            SetWindowPos(ventana, 1, 0, 0, 0, 0, 0x0013);
+        }
+        FIRMA.set(firma);
     }
 }
 
-/// Destruye las ventanas (al salir o al restablecer posiciones).
+/// Destruye la ventana (al ocultar el widget, salir o restablecer la posicion).
 pub fn cerrar() {
-    for i in [RELOJ, SALUDO] {
-        let v = WIDGETS.with_borrow_mut(|w| mem::take(&mut w[i]).ventana);
-        if v != 0 { unsafe { DestroyWindow(v as Hwnd); } }
-    }
+    let v = VENTANA.replace(0);
+    if v != 0 { unsafe { DestroyWindow(v as Hwnd); } }
 }

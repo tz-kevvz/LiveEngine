@@ -1,5 +1,5 @@
 //! Integracion con Windows: energia, ventanas activas, inicio automatico y fondo del escritorio.
-use crate::{config::Situacion, ruta_mpv, carpeta_datos, wide, Hwnd, Rect};
+use crate::{config::Situacion, idioma::t, ruta_mpv, carpeta_datos, wide, Hwnd, Rect};
 use std::{ffi::c_void, fs, path::PathBuf, process::Command, ptr::null_mut,
     sync::{atomic::{AtomicU32, Ordering}, Once}};
 
@@ -43,6 +43,12 @@ fn vigilar_ahorro() {
         PowerSettingRegisterNotification(&GUID_AHORRO, 2, s, &mut registro);
     });
 }
+
+#[link(name = "kernel32")]
+extern "system" { fn GetUserDefaultUILanguage() -> u16; }
+
+/// true si Windows no esta en espanol (0x0A es el codigo del espanol).
+pub fn windows_en_ingles() -> bool { unsafe { GetUserDefaultUILanguage() & 0x3FF != 0x0A } }
 
 #[link(name = "kernel32")]
 extern "system" { fn GetSystemPowerStatus(e: *mut Energia) -> i32; }
@@ -110,7 +116,7 @@ pub fn iniciar_con_windows(activar: bool) -> Result<(), String> {
     } else {
         unsafe { RegDeleteKeyValueW(HKCU, sub.as_ptr(), nombre.as_ptr()) }
     };
-    if codigo == 0 { Ok(()) } else { Err(format!("Windows no permitio el cambio (error {codigo}).")) }
+    if codigo == 0 { Ok(()) } else { Err(format!("{} {codigo}).", t("Windows no permitio el cambio (error"))) }
 }
 
 /// Imagen que Windows tiene puesta como fondo.
@@ -147,10 +153,10 @@ pub fn fotograma(video: &str) -> Result<PathBuf, String> {
             }
             hijo.kill()
         })
-        .map_err(|e| format!("No pude abrir mpv: {e}"))?;
+        .map_err(|e| format!("{} {e}", t("No pude abrir mpv:")))?;
     // Nombre distinto por video, para que Windows note el cambio.
     let marca = video.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b.into()));
     let destino = carpeta_datos().join(format!("fondo-windows-{marca:08x}.jpg"));
-    fs::copy(&salida, &destino).map_err(|_| "No pude sacar una imagen de este video.".to_string())?;
+    fs::copy(&salida, &destino).map_err(|_| t("No pude sacar una imagen de este video.").to_string())?;
     Ok(destino)
 }

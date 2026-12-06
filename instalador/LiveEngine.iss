@@ -29,12 +29,23 @@ OutputBaseFilename=LiveEngine-Setup
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
+; Pregunta el idioma al empezar, proponiendo el de Windows.
+ShowLanguageDialog=yes
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+es.Escritorio=Crear un acceso directo en el escritorio
+en.Escritorio=Create a desktop shortcut
+es.Iniciar=Iniciar LiveEngine
+en.Iniciar=Launch LiveEngine
+es.BorrarDatos=¿Borrar también tu biblioteca, configuración y videos guardados por LiveEngine?
+en.BorrarDatos=Also delete your library, settings and videos saved by LiveEngine?
 
 [Tasks]
-Name: "escritorio"; Description: "Crear un acceso directo en el escritorio"; Flags: unchecked
+Name: "escritorio"; Description: "{cm:Escritorio}"; Flags: unchecked
 
 [Files]
 Source: "..\salida\LiveEngine.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -46,7 +57,7 @@ Name: "{userprograms}\LiveEngine"; Filename: "{app}\LiveEngine.exe"
 Name: "{userdesktop}\LiveEngine"; Filename: "{app}\LiveEngine.exe"; Tasks: escritorio
 
 [Run]
-Filename: "{app}\LiveEngine.exe"; Description: "Iniciar LiveEngine"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\LiveEngine.exe"; Description: "{cm:Iniciar}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // Cierra la app y su reproductor (/T incluye los procesos hijos).
@@ -75,7 +86,7 @@ begin
     Exec(ExpandConstant('{app}\LiveEngine.exe'), '--desinstalar', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
   end;
   if Paso = usPostUninstall then
-    if SuppressibleMsgBox('¿Borrar también tu biblioteca, configuración y videos guardados por LiveEngine?',
+    if SuppressibleMsgBox(CustomMessage('BorrarDatos'),
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{localappdata}\LiveEngine'), True, True, True);
 end;

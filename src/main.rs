@@ -2,9 +2,13 @@
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case)]
 mod config;
+mod diseno;
 mod gui;
+mod idioma;
+mod letras;
 mod sistema;
 mod texto;
+mod version;
 mod widgets;
 
 use std::{env, ffi::c_void, fs::{self, OpenOptions}, io::Write, path::PathBuf, process::{Child, Command}, ptr::null, thread, time::Duration};
@@ -96,9 +100,9 @@ struct Fondo { mpv: Child, pipe: String, pausado: bool, ventana: Hwnd }
 impl Fondo {
     fn nuevo(video: &str, sonido: bool, rellenar: bool) -> Result<Fondo, String> {
         if !std::path::Path::new(video).is_file() {
-            return Err(format!("No encuentro el archivo:\n{video}"));
+            return Err(format!("{}\n{video}", idioma::t("No encuentro el archivo:")));
         }
-        let ventana = unsafe { ventana_fondo() }.ok_or("No pude encontrar la ventana del escritorio.")?;
+        let ventana = unsafe { ventana_fondo() }.ok_or_else(|| idioma::t("No pude encontrar la ventana del escritorio.").to_string())?;
         let pipe = format!(r"\\.\pipe\liveengine-{}", std::process::id());
         let mpv = ruta_mpv()
             .and_then(|exe| Command::new(exe)
@@ -115,7 +119,7 @@ impl Fondo {
                 .arg("--")
                 .arg(video)
                 .spawn())
-            .map_err(|e| format!("No pude abrir mpv: {e}"))?;
+            .map_err(|e| format!("{} {e}", idioma::t("No pude abrir mpv:")))?;
         Ok(Fondo { mpv, pipe, pausado: false, ventana })
     }
 

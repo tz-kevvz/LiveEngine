@@ -5,9 +5,12 @@ pub struct Config {
     pub pausa_enfocada: bool, pub pausa_maximizada: bool, pub pausa_ahorro: bool, pub pausa_bateria: bool,
     pub recordar: bool, pub sonido: bool, pub rellenar: bool, pub fondo_windows: bool,
     pub tema: usize, pub ultimo: String, pub anterior: String,
-    // Widgets
-    pub w_reloj: bool, pub w_saludo: bool, pub w_24h: bool, pub w_tamano: usize, pub w_color: usize,
-    pub nombre: String, pub w_pos: [Option<(i32, i32)>; 2],
+    // Widget
+    pub w_activo: bool, pub w_dia: bool, pub w_fecha: bool, pub w_hora: bool, pub w_saludo: bool,
+    pub w_24h: bool, pub w_tamano: usize, pub w_color: usize, pub w_diseno: usize,
+    pub nombre: String, pub w_pos: Option<(i32, i32)>,
+    // Idioma (0 = el de Windows, 1 = espanol, 2 = ingles) y aviso de versiones.
+    pub idioma: usize, pub avisar: bool,
 }
 
 impl Default for Config {
@@ -15,8 +18,9 @@ impl Default for Config {
         Config { pausa_enfocada: false, pausa_maximizada: true, pausa_ahorro: true, pausa_bateria: false,
             recordar: true, sonido: false, rellenar: true, fondo_windows: false,
             tema: 0, ultimo: String::new(), anterior: String::new(),
-            w_reloj: false, w_saludo: false, w_24h: true, w_tamano: 1, w_color: 0,
-            nombre: String::new(), w_pos: [None; 2] }
+            w_activo: false, w_dia: true, w_fecha: true, w_hora: true, w_saludo: true,
+            w_24h: true, w_tamano: 1, w_color: 0, w_diseno: 0,
+            nombre: String::new(), w_pos: None, idioma: 0, avisar: true }
     }
 }
 
@@ -46,18 +50,39 @@ impl Config {
                 "tema" => c.tema = v.parse().ok().filter(|&t| t < 4).unwrap_or(0),
                 "ultimo" => c.ultimo = v.into(),
                 "anterior" => c.anterior = v.into(),
-                "w_reloj" => c.w_reloj = si,
+                "w_activo" => c.w_activo = si,
+                "w_dia" => c.w_dia = si,
+                "w_fecha" => c.w_fecha = si,
+                "w_hora" => c.w_hora = si,
+                "w_diseno" => c.w_diseno = v.parse().ok().filter(|&t| t < 5).unwrap_or(0),
+                "idioma" => c.idioma = v.parse().ok().filter(|&t| t < 3).unwrap_or(0),
+                "avisar" => c.avisar = si,
                 "w_saludo" => c.w_saludo = si,
                 "w_24h" => c.w_24h = si,
                 "w_tamano" => c.w_tamano = v.parse().ok().filter(|&t| t < 3).unwrap_or(1),
                 "w_color" => c.w_color = v.parse().ok().filter(|&t| t < 3).unwrap_or(0),
                 "nombre" => c.nombre = v.into(),
-                "w_pos0" => c.w_pos[0] = leer_pos(v),
-                "w_pos1" => c.w_pos[1] = leer_pos(v),
+                "w_pos" => c.w_pos = leer_pos(v),
                 _ => {}
             }
         }
+        c.migrar_widgets(texto);
         c
+    }
+
+    /// Las pruebas de la 1.1 tenian dos widgets separados (reloj y saludo): se unen en uno.
+    fn migrar_widgets(&mut self, texto: &str) {
+        let valor = |k: &str| texto.lines().find_map(|l| l.split_once('=').filter(|p| p.0 == k).map(|p| p.1));
+        if valor("w_activo").is_some() { return; }
+        let Some(reloj) = valor("w_reloj") else { return };
+        let (reloj, saludo) = (reloj == "1", valor("w_saludo") == Some("1"));
+        self.w_activo = reloj || saludo;
+        if self.w_activo {
+            (self.w_dia, self.w_fecha, self.w_hora, self.w_saludo) = (reloj, reloj, reloj, saludo);
+        } else {
+            self.w_saludo = true;
+        }
+        self.w_pos = valor(if reloj { "w_pos0" } else { "w_pos1" }).and_then(leer_pos);
     }
 
     pub fn escribir(&self) -> String {
@@ -67,10 +92,11 @@ impl Config {
             n(self.pausa_enfocada), n(self.pausa_maximizada), n(self.pausa_ahorro), n(self.pausa_bateria),
             n(self.recordar), n(self.sonido), n(self.rellenar), n(self.fondo_windows),
             self.tema, self.ultimo, self.anterior)
-            + &format!("w_reloj={}\nw_saludo={}\nw_24h={}\nw_tamano={}\nw_color={}\nnombre={}\n",
-                n(self.w_reloj), n(self.w_saludo), n(self.w_24h), self.w_tamano, self.w_color, self.nombre)
-            + &self.w_pos.iter().enumerate().filter_map(|(i, p)| p.map(|(x, y)| format!("w_pos{i}={x},{y}\n")))
-                .collect::<String>()
+            + &format!("w_activo={}\nw_dia={}\nw_fecha={}\nw_hora={}\nw_saludo={}\n",
+                n(self.w_activo), n(self.w_dia), n(self.w_fecha), n(self.w_hora), n(self.w_saludo))
+            + &format!("w_24h={}\nw_tamano={}\nw_color={}\nw_diseno={}\nnombre={}\nidioma={}\navisar={}\n",
+                n(self.w_24h), self.w_tamano, self.w_color, self.w_diseno, self.nombre, self.idioma, n(self.avisar))
+            + &self.w_pos.map(|(x, y)| format!("w_pos={x},{y}\n")).unwrap_or_default()
     }
 }
 
@@ -100,9 +126,19 @@ mod pruebas {
     }
     #[test]
     fn widgets() {
-        let c = Config { w_reloj: true, w_24h: false, w_tamano: 2, nombre: "Ana".into(),
-            w_pos: [Some((-30, 40)), None], ..Config::default() };
+        let c = Config { w_activo: true, w_hora: false, w_24h: false, w_tamano: 2, w_diseno: 4, nombre: "Ana".into(),
+            w_pos: Some((-30, 40)), idioma: 2, avisar: false, ..Config::default() };
         assert_eq!(Config::leer(&c.escribir()), c);
+    }
+    #[test]
+    fn une_los_widgets_anteriores() {
+        let c = Config::leer("w_reloj=1\nw_saludo=0\nw_pos0=5,6\n");
+        assert!(c.w_activo && c.w_dia && c.w_hora && !c.w_saludo);
+        assert_eq!(c.w_pos, Some((5, 6)));
+        let c = Config::leer("w_reloj=0\nw_saludo=1\nw_pos1=7,8\n");
+        assert!(c.w_activo && !c.w_dia && c.w_saludo);
+        assert_eq!(c.w_pos, Some((7, 8)));
+        assert_eq!(Config::leer("w_reloj=0\nw_saludo=0\n"), Config::default());
     }
     #[test]
     fn pausas() {
