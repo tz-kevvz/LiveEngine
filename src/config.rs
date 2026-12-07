@@ -10,7 +10,9 @@ pub struct Config {
     pub w_24h: bool, pub w_tamano: usize, pub w_color: usize, pub w_diseno: usize,
     pub nombre: String, pub w_pos: Option<(i32, i32)>,
     // Widget de musica (color 3 = el de la portada)
-    pub m_activo: bool, pub m_tamano: usize, pub m_color: usize, pub m_pos: Option<(i32, i32)>,
+    pub m_activo: bool, pub m_tamano: usize, pub m_color: usize, pub m_pos: Option<(i32, i32)>, pub m_barras: bool,
+    // Fondo interactivo: el aura musical reemplaza al video.
+    pub aura: bool,
     // Idioma (0 = el de Windows, 1 = espanol, 2 = ingles) y aviso de versiones.
     pub idioma: usize, pub avisar: bool,
 }
@@ -22,8 +24,8 @@ impl Default for Config {
             tema: 0, ultimo: String::new(), anterior: String::new(),
             w_activo: false, w_dia: true, w_fecha: true, w_hora: true, w_saludo: true,
             w_24h: true, w_tamano: 1, w_color: 0, w_diseno: 0,
-            nombre: String::new(), w_pos: None, m_activo: false, m_tamano: 1, m_color: 3, m_pos: None,
-            idioma: 0, avisar: true }
+            nombre: String::new(), w_pos: None, m_activo: false, m_tamano: 1, m_color: 3, m_pos: None, m_barras: false,
+            aura: false, idioma: 0, avisar: true }
     }
 }
 
@@ -70,6 +72,8 @@ impl Config {
                 "m_tamano" => c.m_tamano = v.parse().ok().filter(|&t| t < 3).unwrap_or(1),
                 "m_color" => c.m_color = v.parse().ok().filter(|&t| t < 4).unwrap_or(3),
                 "m_pos" => c.m_pos = leer_pos(v),
+                "m_barras" => c.m_barras = si,
+                "aura" => c.aura = si,
                 _ => {}
             }
         }
@@ -104,7 +108,8 @@ impl Config {
             + &format!("w_24h={}\nw_tamano={}\nw_color={}\nw_diseno={}\nnombre={}\nidioma={}\navisar={}\n",
                 n(self.w_24h), self.w_tamano, self.w_color, self.w_diseno, self.nombre, self.idioma, n(self.avisar))
             + &self.w_pos.map(|(x, y)| format!("w_pos={x},{y}\n")).unwrap_or_default()
-            + &format!("m_activo={}\nm_tamano={}\nm_color={}\n", n(self.m_activo), self.m_tamano, self.m_color)
+            + &format!("m_activo={}\nm_tamano={}\nm_color={}\nm_barras={}\naura={}\n", n(self.m_activo), self.m_tamano,
+                self.m_color, n(self.m_barras), n(self.aura))
             + &self.m_pos.map(|(x, y)| format!("m_pos={x},{y}\n")).unwrap_or_default()
     }
 }
@@ -141,12 +146,16 @@ mod pruebas {
     }
     #[test]
     fn musica() {
-        let c = Config { m_activo: true, m_tamano: 2, m_color: 1, m_pos: Some((-5, 80)), ..Config::default() };
+        let c = Config { m_activo: true, m_tamano: 2, m_color: 1, m_pos: Some((-5, 80)), m_barras: true, aura: true,
+            ..Config::default() };
         assert_eq!(Config::leer(&c.escribir()), c);
         // Valores fuera de rango vuelven al predeterminado; sin las claves, la musica empieza apagada.
         let c = Config::leer("m_tamano=9\nm_color=7\n");
         assert_eq!((c.m_tamano, c.m_color, c.m_activo), (1, 3, false));
         assert!(!Config::leer("tema=1\n").m_activo);
+        // Las barras y el aura empiezan apagados.
+        let c = Config::leer("tema=1\n");
+        assert!(!c.m_barras && !c.aura);
     }
     #[test]
     fn une_los_widgets_anteriores() {

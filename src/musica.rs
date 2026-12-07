@@ -6,7 +6,7 @@
 //!
 //! Proteccion: si una lectura deja la app cerrada de golpe, queda el archivo `musica-fallo` y el
 //! widget no vuelve a leer hasta que se pulse "Restablecer" (Widgets). Cada fallo se anota en registro.txt.
-use crate::{carpeta_datos, config::Config, idioma::t, registrar, wide, Hwnd};
+use crate::{audio, carpeta_datos, config::Config, idioma::t, motor_aura, registrar, wide, Hwnd};
 use std::{cell::{Cell, RefCell}, ffi::c_void, mem::transmute, ptr::{null, null_mut},
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, thread, time::Duration};
 
@@ -82,6 +82,8 @@ extern "system" {
     fn UpdateLayeredWindow(h: Hwnd, destino: Hwnd, pos: *const [i32; 2], tam: *const [i32; 2], origen: Hwnd,
         pos_origen: *const [i32; 2], clave: u32, mezcla: *const Mezcla, flags: u32) -> i32;
     fn keybd_event(tecla: u8, scan: u8, flags: u32, extra: usize);
+    fn SetTimer(h: Hwnd, id: usize, ms: u32, f: *const c_void) -> usize;
+    fn KillTimer(h: Hwnd, id: usize) -> i32;
 }
 #[link(name = "gdi32")]
 extern "system" {
@@ -144,7 +146,7 @@ const BOTONES_Y: f32 = 78.0;
 
 // ---------------------------------------------------------------- datos compartidos con el lector
 
-struct Portada { px: Vec<u8>, color: u32 }
+struct Portada { px: Vec<u8>, color: u32, paleta: [u32; 3] }
 
 #[derive(Clone)]
 struct Datos { hay: bool, titulo: String, artista: String, reproduciendo: bool, portada: Option<Arc<Portada>>,
@@ -166,9 +168,22 @@ fn con_datos(f: impl FnOnce(&mut Datos)) {
 
 fn archivo_fallo() -> std::path::PathBuf { carpeta_datos().join("musica-fallo") }
 
+/// Lo que el fondo interactivo necesita saber de lo que suena.
+pub struct Escena { pub hay: bool, pub sonando: bool, pub colores: Option<[u32; 3]> }
+
+pub fn escena() -> Escena {
+    let mut e = Escena { hay: false, sonando: false, colores: None };
+    con_datos(|d| {
+        e.hay = d.hay && !d.error;
+        e.sonando = d.reproduciendo;
+        e.colores = d.portada.as_ref().map(|p| p.paleta);
+    });
+    e
+}
+
 // ---------------------------------------------------------------- llamadas a objetos COM
 
-unsafe fn metodo(obj: *mut c_void, i: usize) -> *const c_void { *(*(obj as *const *const *const c_void)).add(i) }
+pub(crate) unsafe fn metodo(obj: *mut c_void, i: usize) -> *const c_void { *(*(obj as *const *const *const c_void)).add(i) }
 
 /// Llama a un metodo con la forma `f(this, *mut salida) -> HRESULT`.
 unsafe fn pedir<T>(obj: *mut c_void, i: usize, salida: *mut T) -> i32 {
@@ -176,7 +191,7 @@ unsafe fn pedir<T>(obj: *mut c_void, i: usize, salida: *mut T) -> i32 {
     f(obj, salida)
 }
 
-unsafe fn liberar(obj: *mut c_void) {
+pub(crate) unsafe fn liberar(obj: *mut c_void) {
     if obj.is_null() { return; }
     let f: unsafe extern "system" fn(*mut c_void) -> u32 = transmute(metodo(obj, 2));
     f(obj);
@@ -377,7 +392,8 @@ unsafe fn reducir(img: Hwnd) -> Option<Portada> {
     GdipDisposeImage(destino);
     if ok != 0 { return None; }
     let color = dominante(&px);
-    Some(Portada { px, color })
+    let paleta = motor_aura::paleta(&px, color);
+    Some(Portada { px, color, paleta })
 }
 
 /// Color mas llamativo de la imagen (BGRA): pesa mas lo saturado y deja fuera negros y blancos.
@@ -406,6 +422,44 @@ thread_local! {
     static MOVIDO: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static EDITANDO: Cell<bool> = const { Cell::new(false) };
     static ESCALA: Cell<f32> = const { Cell::new(1.0) };
+    /// Con que se pinto la ultima vez, para redibujar las barras sin esperar al siguiente latido.
+    static PARAMS: RefCell<Option<Parametros>> = const { RefCell::new(None) };
+    static NIVEL: Cell<f32> = const { Cell::new(0.0) };
+    static TECHO: Cell<f32> = const { Cell::new(0.12) };
+    static ULTIMO_T: Cell<f32> = const { Cell::new(0.0) };
+}
+
+#[derive(Clone)]
+struct Parametros { ancho: i32, alto: i32, escala: f32, datos: Datos, titulo: String, artista: String,
+    acento: u32, editando: bool, barras: bool }
+
+/// Altura (0 a 1) de las cinco barras: siguen lo que suena y, sin medidor, se simulan.
+fn alturas_barras(sonando: bool) -> [f32; 5] {
+    let t = audio::reloj();
+    let dt = (t - ULTIMO_T.replace(t)).clamp(0.0, 0.2);
+    let meta = if !sonando { 0.0 } else if let Some(p) = audio::pico() {
+        // El techo se adapta al volumen: igual de animadas a volumen bajo o alto.
+        let techo = (TECHO.get() * (1.0 - dt * 0.08)).max(p).max(0.12);
+        TECHO.set(techo);
+        (p / techo).clamp(0.0, 1.0).powf(1.3)
+    } else {
+        0.5 + 0.3 * (t * 4.0).sin()
+    };
+    let n = NIVEL.get();
+    let nuevo = n + (meta - n) * (dt * if meta > n { 16.0 } else { 4.0 }).min(1.0);
+    NIVEL.set(nuevo);
+    std::array::from_fn(|i| {
+        let onda = 0.55 + 0.45 * (t * (5.0 + 1.7 * i as f32) + i as f32 * 1.9).sin();
+        0.12 + 0.88 * (nuevo * onda).min(1.0)
+    })
+}
+
+/// Redibuja las barras (llega del temporizador de la ventana).
+fn animar(h: Hwnd) {
+    let Some(p) = PARAMS.with_borrow(|p| p.clone()) else { return };
+    if !p.barras { return; }
+    let barras = Some(alturas_barras(p.datos.hay && p.datos.reproduciendo));
+    unsafe { pintar(h, p.ancho, p.alto, p.escala, &p.datos, &p.titulo, &p.artista, p.acento, p.editando, barras); }
 }
 
 pub fn movido() -> Option<(i32, i32)> { MOVIDO.take() }
@@ -440,6 +494,7 @@ unsafe extern "system" fn procedimiento(h: Hwnd, msg: u32, w: usize, l: isize) -
             let p = &mut *(l as *mut PosVentana);
             if p.flags & 0x0004 == 0 { p.despues = 1 as Hwnd; } // HWND_BOTTOM
         }
+        0x0113 if w == 7 => { animar(h); return 0; } // temporizador de las barras
         0x0232 => { // termino de arrastrar
             let mut r = crate::Rect::default();
             GetWindowRect(h, &mut r);
@@ -481,7 +536,7 @@ unsafe fn redondo(x: i32, y: i32, w: i32, h: i32, r: i32) -> Hwnd {
 }
 
 unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, escala: f32, d: &Datos, titulo: &str, artista: &str,
-    acento: u32, editando: bool) {
+    acento: u32, editando: bool, barras: Option<[f32; 5]>) {
     let pantalla = GetDC(null_mut());
     let dc = CreateCompatibleDC(pantalla);
     let info = Cabecera { size: 40, width: ancho, height: -alto, planes: 1, bits: 32, compression: 0,
@@ -593,6 +648,17 @@ unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, escala: f32, d: &Datos, titulo:
     GdipDeleteBrush(marca);
     GdipDeleteBrush(circulo);
 
+    // Barras animadas, a la derecha de los botones.
+    if let Some(alturas) = barras {
+        let tinta = relleno(con_alfa(0xE0));
+        for (i, a) in alturas.into_iter().enumerate() {
+            let alto_barra = 4.0 + 28.0 * a;
+            GdipFillRectangleI(g, tinta, en(277.0 + i as f32 * 10.0), en(95.0 - alto_barra), en(6.0).max(1),
+                en(alto_barra).max(1));
+        }
+        GdipDeleteBrush(tinta);
+    }
+
     GdipDeleteStringFormat(izquierda);
     GdipDeleteStringFormat(centro);
     GdipDeleteFontFamily(texto_fam);
@@ -611,9 +677,12 @@ unsafe fn pintar(h: Hwnd, ancho: i32, alto: i32, escala: f32, d: &Datos, titulo:
 
 /// Crea, redibuja o quita el widget segun la configuracion. Solo redibuja si algo cambio.
 pub fn actualizar(cfg: &Config, editando: bool) {
-    if !cfg.m_activo { return cerrar(); }
-    iniciar_lector();
-    ACTIVO.store(true, Ordering::Relaxed);
+    // El lector tambien hace falta para el aura, aunque el widget este oculto.
+    let lector = cfg.m_activo || cfg.aura;
+    if lector { iniciar_lector(); }
+    ACTIVO.store(lector, Ordering::Relaxed);
+    audio::pedir(audio::BARRAS, cfg.m_activo && cfg.m_barras);
+    if !cfg.m_activo { return quitar_ventana(); }
     EDITANDO.set(editando);
 
     let d = datos();
@@ -648,10 +717,15 @@ pub fn actualizar(cfg: &Config, editando: bool) {
             VENTANA.set(ventana as usize);
         }
 
-        let firma = format!("{titulo}|{artista}|{}|{}|{}|{acento:x}|{editando}|{ancho}|{alto}", d.hay && d.reproduciendo,
-            d.version, d.portada.is_some());
+        let firma = format!("{titulo}|{artista}|{}|{}|{}|{acento:x}|{editando}|{ancho}|{alto}|{}", d.hay && d.reproduciendo,
+            d.version, d.portada.is_some(), cfg.m_barras);
         if !nueva && FIRMA.with_borrow(|f| *f == firma) { return; }
-        pintar(ventana, ancho, alto, escala, &d, &titulo, &artista, acento, editando);
+        let barras = cfg.m_barras.then(|| alturas_barras(d.hay && d.reproduciendo));
+        pintar(ventana, ancho, alto, escala, &d, &titulo, &artista, acento, editando, barras);
+        PARAMS.set(Some(Parametros { ancho, alto, escala, datos: d.clone(), titulo: titulo.clone(),
+            artista: artista.clone(), acento, editando, barras: cfg.m_barras }));
+        // Las barras se mueven con su propio temporizador; el widget solo se redibuja por lo demas cuando cambia.
+        if cfg.m_barras { SetTimer(ventana, 7, 80, null()); } else { KillTimer(ventana, 7); }
         ShowWindow(ventana, 8); // mostrar sin activar
         // Encima de todo mientras se edita; al fondo el resto del tiempo (sin mover ni redimensionar).
         if editando { SetWindowPos(ventana, -1, 0, 0, 0, 0, 0x0013); }
@@ -666,6 +740,12 @@ pub fn actualizar(cfg: &Config, editando: bool) {
 /// Destruye la ventana (al ocultar el widget, salir o restablecer la posicion). El lector se queda en pausa.
 pub fn cerrar() {
     ACTIVO.store(false, Ordering::Relaxed);
+    quitar_ventana();
+}
+
+/// Destruye solo la ventana: el lector sigue si el aura lo necesita.
+fn quitar_ventana() {
+    PARAMS.set(None);
     let v = VENTANA.replace(0);
     if v != 0 { unsafe { DestroyWindow(v as Hwnd); } }
 }

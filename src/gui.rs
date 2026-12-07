@@ -1,5 +1,5 @@
 //! Interfaz Win32 sin librerias externas: barra lateral, paneles tipo vidrio, galeria y configuracion.
-use crate::{carpeta_datos, diseno, idioma::{self, t}, musica, registrar, version, widgets, config::{url_moewalls, Config}, sistema, wide, Fondo, Hwnd, Rect};
+use crate::{audio, aura, carpeta_datos, diseno, idioma::{self, t}, musica, registrar, version, widgets, config::{url_moewalls, Config}, sistema, wide, Fondo, Hwnd, Rect};
 use std::{cell::{Cell, RefCell}, collections::HashMap, ffi::c_void, fs, mem, path::{Path, PathBuf},
     ptr::{null, null_mut}};
 
@@ -11,7 +11,7 @@ struct WndClass {
     icon: Hwnd, cursor: Hwnd, brush: Hwnd, menu: *const u16, name: *const u16,
 }
 #[repr(C)]
-struct Msg { hwnd: Hwnd, message: u32, wparam: usize, lparam: isize, time: u32, x: i32, y: i32, private: u32 }
+pub(crate) struct Msg { hwnd: Hwnd, message: u32, wparam: usize, lparam: isize, time: u32, x: i32, y: i32, private: u32 }
 #[repr(C)]
 struct OpenFileName {
     size: u32, owner: Hwnd, instance: Hwnd, filter: *const u16, custom_filter: *mut u16,
@@ -181,7 +181,7 @@ const PAGINAS: [(&str, &str); 4] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Opcion { MActivo, WActivo, WDia, WFecha, WHora, WSaludo, WEditar, W24h, Avisar, Enfocada, Maximizada, Ahorro, Bateria, Inicio, Recordar, FondoWindows, Sonido, Rellenar }
+enum Opcion { MActivo, MBarras, Aura, WActivo, WDia, WFecha, WHora, WSaludo, WEditar, W24h, Avisar, Enfocada, Maximizada, Ahorro, Bateria, Inicio, Recordar, FondoWindows, Sonido, Rellenar }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Accion {
@@ -211,6 +211,8 @@ thread_local! {
     static BROCHA: Cell<usize> = const { Cell::new(0) };
     static LATIDOS: Cell<u32> = const { Cell::new(0) };
     static HABIA: Cell<bool> = const { Cell::new(false) };
+    static AURA_ESPERA: Cell<u32> = const { Cell::new(0) };
+    static AURA_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn px(v: i32) -> i32 { v * ESCALA.get() / 96 }
@@ -272,7 +274,7 @@ fn caja_busqueda(c: &Rect) -> Rect { caja(px(212), px(76), c.right - px(212) - p
 
 /// Filas de la pantalla de configuracion: (titulo de seccion) u (opcion, texto, alternativas).
 enum Fila { Seccion(&'static str), Si(Opcion, &'static str, [&'static str; 2]), Apartados, Disenos, Temas, Tamanos, Colores, Idiomas, Posiciones, TamanosM, ColoresM }
-const FILAS_WIDGETS: [Fila; 14] = [
+const FILAS_WIDGETS: [Fila; 17] = [
     Fila::Seccion("Widget"),
     Fila::Si(Opcion::WActivo, "Mostrar widget", SINO),
     Fila::Apartados,
@@ -286,7 +288,10 @@ const FILAS_WIDGETS: [Fila; 14] = [
     Fila::Si(Opcion::MActivo, "Mostrar widget de musica", SINO),
     Fila::TamanosM,
     Fila::ColoresM,
+    Fila::Si(Opcion::MBarras, "Barras animadas", SINO),
     Fila::Posiciones,
+    Fila::Seccion("Fondo interactivo"),
+    Fila::Si(Opcion::Aura, "Aura musical (reemplaza al video)", SINO),
 ];
 const PAUSA: [&str; 2] = ["Seguir", "Pausar"];
 const SINO: [&str; 2] = ["No", "Si"];
@@ -328,7 +333,8 @@ fn valor(e: &Estado, o: Opcion) -> bool {
         Opcion::Inicio => e.inicio, Opcion::Recordar => e.cfg.recordar,
         Opcion::FondoWindows => e.cfg.fondo_windows, Opcion::Sonido => e.cfg.sonido,
         Opcion::Rellenar => e.cfg.rellenar,
-        Opcion::MActivo => e.cfg.m_activo, Opcion::WActivo => e.cfg.w_activo, Opcion::WDia => e.cfg.w_dia, Opcion::WFecha => e.cfg.w_fecha,
+        Opcion::MActivo => e.cfg.m_activo, Opcion::MBarras => e.cfg.m_barras, Opcion::Aura => e.cfg.aura,
+        Opcion::WActivo => e.cfg.w_activo, Opcion::WDia => e.cfg.w_dia, Opcion::WFecha => e.cfg.w_fecha,
         Opcion::WHora => e.cfg.w_hora, Opcion::WSaludo => e.cfg.w_saludo,
         Opcion::WEditar => e.editando, Opcion::W24h => e.cfg.w_24h, Opcion::Avisar => e.cfg.avisar,
     }
@@ -646,9 +652,15 @@ unsafe fn aplicar_ruta(h: Hwnd, ruta: String, silencio: bool) -> bool {
     let Some((cfg, pedido)) = con(|e| {
         e.fondo = None;
         e.pedido += 1; // cancela cualquier preparacion anterior
-        if !silencio { e.caidas = 0; e.reintentos = 0; }
+        if !silencio {
+            e.caidas = 0;
+            e.reintentos = 0;
+            // Elegir un video reemplaza al aura.
+            if e.cfg.aura { e.cfg.aura = false; guardar_config(&e.cfg); }
+        }
         (e.cfg.clone(), e.pedido)
     }) else { return false };
+    if !silencio { aura::detener(); }
     if !cfg.fondo_windows || silencio { return lanzar(h, ruta, silencio); }
 
     // La imagen se prepara en otro hilo para que la ventana no se congele.
@@ -795,6 +807,36 @@ unsafe fn guardar_nombre() {
     refrescar_widgets();
 }
 
+/// Activa o quita el aura musical. Reemplaza al video: al quitarla vuelve el ultimo que estaba puesto.
+unsafe fn poner_aura(h: Hwnd, v: bool) {
+    con(|e| {
+        e.cfg.aura = v;
+        if v {
+            // Fuera el video y cualquier reintento pendiente.
+            e.fondo = None;
+            e.reintentos = 0;
+            e.caidas = 0;
+            e.pedido += 1;
+            e.estado = "Aura musical activa".into();
+        } else {
+            e.estado.clear();
+        }
+        guardar_config(&e.cfg);
+    });
+    refrescar_widgets(); // el lector de musica tambien trabaja para el aura
+    if v {
+        if let Err(m) = aura::iniciar() {
+            registrar(&format!("aura: {m}"));
+            // Se sigue intentando en cada latido (el escritorio puede tardar en estar listo).
+        }
+    } else {
+        aura::detener();
+        let ultimo = con(|e| (e.cfg.recordar && !e.cfg.ultimo.is_empty()).then(|| e.cfg.ultimo.clone())).flatten();
+        if let Some(ruta) = ultimo { aplicar_ruta(h, ruta, true); }
+    }
+    repintar(h);
+}
+
 unsafe fn poner_opcion(h: Hwnd, o: Opcion, v: bool) {
     if con(|e| valor(e, o)) == Some(v) { return; }
     if o == Opcion::Inicio {
@@ -802,11 +844,13 @@ unsafe fn poner_opcion(h: Hwnd, o: Opcion, v: bool) {
         con(|e| e.inicio = sistema::inicia_con_windows());
         return repintar(h);
     }
-    if matches!(o, Opcion::MActivo | Opcion::WActivo | Opcion::WDia | Opcion::WFecha | Opcion::WHora | Opcion::WSaludo
-        | Opcion::WEditar | Opcion::W24h) {
+    if o == Opcion::Aura { return poner_aura(h, v); }
+    if matches!(o, Opcion::MActivo | Opcion::MBarras | Opcion::WActivo | Opcion::WDia | Opcion::WFecha | Opcion::WHora
+        | Opcion::WSaludo | Opcion::WEditar | Opcion::W24h) {
         con(|e| {
             match o {
                 Opcion::MActivo => e.cfg.m_activo = v,
+                Opcion::MBarras => e.cfg.m_barras = v,
                 Opcion::WActivo => e.cfg.w_activo = v,
                 Opcion::WDia => e.cfg.w_dia = v,
                 Opcion::WFecha => e.cfg.w_fecha = v,
@@ -836,8 +880,8 @@ unsafe fn poner_opcion(h: Hwnd, o: Opcion, v: bool) {
                 e.cfg.fondo_windows = v;
                 if v { e.cfg.anterior = antes.clone(); }
             }
-            Opcion::Inicio | Opcion::MActivo | Opcion::WActivo | Opcion::WDia | Opcion::WFecha | Opcion::WHora | Opcion::WSaludo
-                | Opcion::WEditar | Opcion::W24h => {}
+            Opcion::Inicio | Opcion::MActivo | Opcion::MBarras | Opcion::Aura | Opcion::WActivo | Opcion::WDia
+                | Opcion::WFecha | Opcion::WHora | Opcion::WSaludo | Opcion::WEditar | Opcion::W24h => {}
         }
         guardar_config(&e.cfg);
         (o == Opcion::FondoWindows && !v).then(|| e.cfg.anterior.clone())
@@ -901,6 +945,7 @@ unsafe fn ejecutar_accion(h: Hwnd, a: Accion) {
             widgets::cerrar();
             musica::cerrar();
             musica::reactivar();
+            audio::reactivar();
             refrescar_widgets();
         }
         Accion::Agregar => if let Some(ruta) = elegir_archivo(h) {
@@ -929,9 +974,11 @@ unsafe fn ejecutar_accion(h: Hwnd, a: Accion) {
                 e.reintentos = 0;
                 e.pedido += 1;
                 e.cfg.ultimo.clear();
+                e.cfg.aura = false;
                 e.estado = "Fondo detenido".into();
                 guardar_config(&e.cfg);
             });
+            aura::detener();
         }
         Accion::Aplicar => if let Some(i) = sel { aplicar(h, i) },
     }
@@ -959,6 +1006,21 @@ unsafe fn latido(h: Hwnd) {
     }).flatten();
     if let Some(ruta) = pendiente {
         aplicar_ruta(h, ruta, true);
+    }
+    // El aura se pausa igual que el video y, si no esta (arranque o Explorador reiniciado), se vuelve a poner.
+    if con(|e| e.cfg.aura) == Some(true) {
+        aura::pausar(con(|e| e.cfg.debe_pausar(situacion)).unwrap_or(false));
+        if !aura::viva() {
+            let espera = AURA_ESPERA.get();
+            if espera == 0 {
+                if let Err(m) = aura::iniciar() {
+                    if AURA_ERROR.replace(m.clone()) != m { registrar(&format!("aura: {m}")); }
+                }
+                AURA_ESPERA.set(4); // un intento cada 2 s
+            } else {
+                AURA_ESPERA.set(espera - 1);
+            }
+        }
     }
     // Guarda donde se soltaron los widgets y actualiza la hora.
     if let Some(posicion) = widgets::movido() {
@@ -1085,7 +1147,7 @@ unsafe extern "system" fn procedimiento(h: Hwnd, msg: u32, w: usize, l: isize) -
         },
         // Si el Explorador se reinicia, hay que volver a poner el icono.
         m if m != 0 && m == BARRA_CREADA.get() => bandeja(h, 0),
-        0x0002 => { bandeja(h, 2); widgets::cerrar(); musica::cerrar(); con(|e| e.fondo = None); PostQuitMessage(0); }
+        0x0002 => { bandeja(h, 2); widgets::cerrar(); musica::cerrar(); aura::detener(); con(|e| e.fondo = None); PostQuitMessage(0); }
         _ => return DefWindowProcW(h, msg, w, l),
     }
     0
@@ -1134,7 +1196,7 @@ pub fn ejecutar() {
         if cfg.avisar { version::comprobar(); }
         let inicio = sistema::inicia_con_windows();
         if inicio { let _ = sistema::iniciar_con_windows(true); } // por si el exe cambio de carpeta
-        let reintentos = if cfg.recordar && !cfg.ultimo.is_empty() { 61 } else { 0 };
+        let reintentos = if !cfg.aura && cfg.recordar && !cfg.ultimo.is_empty() { 61 } else { 0 };
         BROCHA.set(CreateSolidBrush(TEMAS[cfg.tema].campo_gdi) as usize);
         ESTADO.set(Some(Estado {
             mios: cargar_biblioteca(), cfg, inicio, sel: None, scroll: 0, estado: String::new(), editando: false,

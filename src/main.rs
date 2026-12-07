@@ -1,11 +1,14 @@
 //! LiveEngine: fondos animados para Windows. Rust maneja el escritorio, mpv el video.
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case)]
+mod audio;
+mod aura;
 mod config;
 mod diseno;
 mod gui;
 mod idioma;
 mod letras;
+mod motor_aura;
 mod musica;
 mod sistema;
 mod texto;
