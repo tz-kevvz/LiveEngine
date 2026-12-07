@@ -49,7 +49,7 @@ const REFERENCIA_ABRIR: usize = 6; // IRandomAccessStreamReference::OpenReadAsyn
 const ASINC_ESTADO: usize = 7; // IAsyncInfo::Status
 const ASINC_RESULTADO: usize = 8; // IAsyncOperation<T>::GetResults
 
-#[link(name = "combase")]
+#[link(name = "runtimeobject")]
 extern "system" {
     fn RoInitialize(tipo: i32) -> i32;
     fn RoGetActivationFactory(clase: *mut c_void, iid: *const Guid, fabrica: *mut *mut c_void) -> i32;
