@@ -1,0 +1,64 @@
+name: Publicar version
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Etiqueta de la version (ej. v1.0.0)"
+        required: true
+        default: v1.0.0
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar mpv y anotar su version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VERSION -notmatch '^v\d+\.\d+\.\d+$') { throw "Usa el formato v1.0.0" }
+          $r = gh release view --repo zhongfly/mpv-winbuild --json tagName,assets | ConvertFrom-Json
+          $a = $r.assets | Where-Object { $_.name -match '^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+          if (-not $a) { throw "No encontre la compilacion de mpv" }
+          $commit = $a.name -replace '^.*-git-', '' -replace '\.7z$', ''
+          gh release download $r.tagName --repo zhongfly/mpv-winbuild --pattern $a.name --dir descarga
+          7z x "descarga\$($a.name)" -ovendor mpv.exe
+          if (-not (Test-Path vendor\mpv.exe)) { throw "No se obtuvo mpv.exe" }
+          New-Item -ItemType Directory salida | Out-Null
+          Invoke-WebRequest "https://github.com/mpv-player/mpv/archive/$commit.tar.gz" -OutFile "salida\mpv-fuente-$commit.tar.gz"
+          @(
+            "Compilacion incluida: $($a.name)",
+            "Origen: https://github.com/zhongfly/mpv-winbuild/releases/tag/$($r.tagName)",
+            "Codigo de mpv: https://github.com/mpv-player/mpv/tree/$commit",
+            "Scripts de compilacion: https://github.com/zhongfly/mpv-winbuild",
+            "FFmpeg: https://github.com/FFmpeg/FFmpeg",
+            "Licencia: GPL (ver LICENSE)"
+          ) | Set-Content salida\MPV-INFO.txt
+      - name: Compilar
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --features mpv-incluido
+      - name: Crear instalador
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item target\release\LiveEngine.exe salida\
+          choco upgrade innosetup --version=6.7.1 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar Inno Setup" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$($env:VERSION.TrimStart('v'))" instalador\LiveEngine.iss
+          if ($LASTEXITCODE -ne 0) { throw "Fallo el instalador" }
+      - name: Crear borrador del lanzamiento
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item LICENSE salida\
+          'LiveEngine-Setup.exe', 'LiveEngine.exe' | ForEach-Object {
+            "$((Get-FileHash "salida\$_" -Algorithm SHA256).Hash)  $_"
+          } | Set-Content salida\SHA256.txt
+          $archivos = (Get-ChildItem salida -File).FullName
+          gh release create $env:VERSION $archivos --draft --target $env:GITHUB_SHA --title "LiveEngine $($env:VERSION.TrimStart('v'))" --notes-file NOTAS-VERSION.md
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el lanzamiento" }

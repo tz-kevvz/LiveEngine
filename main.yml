@@ -1,0 +1,23 @@
+name: Compilar LiveEngine
+on: [push, workflow_dispatch]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar mpv
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo zhongfly/mpv-winbuild --pattern "mpv-x86_64-2*.7z" --dir descarga
+          7z x (Get-Item descarga\*.7z).FullName -ovendor mpv.exe
+          if (-not (Test-Path vendor\mpv.exe)) { throw "No se obtuvo mpv.exe" }
+      - name: Compilar
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --features mpv-incluido
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveEngine
+          path: target/release/LiveEngine.exe
